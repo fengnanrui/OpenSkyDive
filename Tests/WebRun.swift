@@ -64,6 +64,34 @@ import WebKit
                 else { throw Problem("New document did not load") }
             guard updated != s.browser.scope else { throw Problem("Web permission survived reload") }
             print("PASS new document invalidates continuous scope")
+            s.extended = true
+            s.draft = "Expand Catalog."
+            s.start()
+            while s.phase == .observing { try await Task.sleep(for:.milliseconds(100)) }
+            let oldPreview = s.shareID
+            s.browser.view.loadHTMLString(WebDesk.sample,baseURL:nil)
+            try await Task.sleep(for:.seconds(1))
+            s.share(oldPreview,continuous:true)
+            guard s.phase == .paused, s.calls == 0 else { throw Problem("Stale preview granted access") }
+            print("PASS navigation invalidates pending preview")
+            _ = try await s.browser.view.evaluateJavaScript("document.querySelector('details').ontoggle=()=>document.body.setAttribute('aria-busy','true');true")
+            s.resume()
+            while s.phase == .observing { try await Task.sleep(for:.milliseconds(100)) }
+            let start = Date()
+            s.share(s.shareID,continuous:true)
+            while s.phase.active && s.phase != .paused && Date().timeIntervalSince(start)<85 {
+                try await Task.sleep(for:.milliseconds(200))
+            }
+            guard Date().timeIntervalSince(start)>=45, s.steps == 1, s.calls == 1, !s.automatic, s.phase == .paused,
+                  s.question.contains("busy") else { throw Problem("Stalled task failed to pause") }
+            _ = try await s.browser.view.evaluateJavaScript("document.body.removeAttribute('aria-busy');true")
+            s.resume()
+            while s.phase == .observing { try await Task.sleep(for:.milliseconds(100)) }
+            guard s.phase == .sharing, !s.automatic, s.steps == 1, s.calls == 1,
+                  s.scene?.controls.contains(where:{ $0.label == "Catalog" && $0.value == "Open" }) == true
+                  else { throw Problem("Resume lost progress or replayed an action") }
+            print("PASS 45s timeout, resume preserved progress, fresh preview, no action replay")
+            s.stop()
         } catch {
             print("FAIL",error)
             for e in s.events { print(e.title,e.detail) }

@@ -1,7 +1,135 @@
 import WebKit
+import Combine
+
+struct SignInRequired: Error {}
+struct PageBusy: Error {}
+
+@MainActor private final class FrameRelay: NSObject, WKScriptMessageHandler {
+    weak var owner: WebDesk?
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        owner?.register(message)
+    }
+}
 
 /// A dedicated ephemeral browser. The planner never receives JavaScript access.
-@MainActor final class WebDesk: NSObject, WKNavigationDelegate, WKUIDelegate {
+@MainActor final class WebDesk: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    struct Surface: Identifiable {
+        let id: String
+        let origin: String
+        let frame: WKFrameInfo
+    }
+    @Published private(set) var surfaces = [Surface]()
+    @Published private(set) var selection: String?
+    @Published private(set) var manual = false
+    @Published private(set) var currentSite = ""
+    @Published private(set) var blocked = ""
+    private var loginSites = Set<String>()
+    private var frameSites = Set<String>()
+    private var targetFrame: Surface? { surfaces.first { $0.id == selection } }
+    private var parentURL: URL?
+    private var observedFrame: String?
+
+    private func invalidate() {
+        scope = UUID()
+        observed = nil
+        identities.removeAll()
+        fingerprints.removeAll()
+        page = ""
+        parentURL = nil
+        observedFrame = nil
+    }
+
+    func select(_ id:String?) throws {
+        guard !manual, id == nil || surfaces.contains(where:{ $0.id == id }) else {
+            throw Problem("Choose a current frame after signing in.")
+        }
+        selection = id
+        invalidate()
+    }
+
+    func beginSignIn() {
+        guard origin != nil, view != nil else { return }
+        manual = true
+        NotificationCenter.default.post(name:Notification.Name("TandemStopVoice"),object:nil)
+        selection = nil
+        invalidate()
+        blocked = ""
+        window?.makeKeyAndOrderFront(nil)
+        updateTitle()
+    }
+
+    func endSignIn() throws {
+        guard ready, origin != nil, Self.site(view.url) == origin else {
+            throw Problem("Return to the original site and let it load before continuing.")
+        }
+        manual = false
+        invalidate()
+        updateTitle()
+    }
+
+    func clear() {
+        view?.stopLoading()
+        view?.navigationDelegate = nil
+        view?.uiDelegate = nil
+        window?.contentView = nil
+        window?.orderOut(nil)
+        view = nil
+        origin = nil
+        manual = false
+        currentSite = ""
+        blocked = ""
+        surfaces = []
+        selection = nil
+        loginSites = []
+        frameSites = []
+        document = UUID()
+        invalidate()
+    }
+
+    private func updateTitle() {
+        currentSite = Self.site(view?.url) ?? origin ?? "Offline sample"
+        window?.title = (manual ? "Private sign-in · " : "Tandem Web · ") + currentSite
+    }
+
+    fileprivate func register(_ message:WKScriptMessage) {
+        let frame = message.frameInfo
+        guard message.webView === view, !frame.isMainFrame, Self.site(view.url) == origin,
+              let fields = message.body as? [String:String],
+              let id = fields["id"], UUID(uuidString:id) != nil,
+              let site = fields["site"], frameSites.contains(site),
+              Self.site(frame.request.url) == site, surfaces.count < 30 else { return }
+        // The document token lives only in the isolated script world. Never fall back
+        // to the top frame if a selected subframe reloads or disappears.
+        surfaces.removeAll { $0.origin == site }
+        surfaces.append(Surface(id:id,origin:site,frame:frame))
+        if selection != nil && targetFrame == nil { invalidate() }
+    }
+
+    private static let registration = #"""
+    if (window !== top && parent === top && location.origin !== 'null') {
+        const id = crypto.randomUUID();
+        globalThis.tandemDocument = id;
+        window.webkit.messageHandlers.tandemFrame.postMessage({id,site:location.origin});
+    }
+    """#
+
+    private func allows(_ url: URL?, main:Bool) -> Bool {
+        guard let origin else { return url?.absoluteString == "about:blank" }
+        guard let site = Self.site(url) else { return false }
+        if site == origin { return true }
+        if manual && loginSites.contains(site) { return true }
+        return !main && frameSites.contains(site)
+    }
+
+    private static func sites(_ entries: String) throws -> Set<String> {
+        let list = entries.split { $0 == "," || $0.isWhitespace }
+        guard list.count <= 12 else { throw Problem("Limit each list to twelve trusted origins.") }
+        return try Set(list.map { part in
+            guard let url = URL(string:String(part)), let name = site(url), (url.path.isEmpty || url.path == "/"),
+                  url.query == nil, url.fragment == nil else { throw Problem("Use exact HTTPS origins without paths, separated by spaces.") }
+            return name
+        })
+    }
     private(set) var view: WKWebView!
     private var window: NSWindow?
     private var origin: String?
@@ -12,20 +140,36 @@ import WebKit
     private(set) var scope = UUID()
 
     static func site(_ url: URL?) -> String? {
-        guard let url, url.scheme == "https", let host = url.host, !host.isEmpty,
-              url.user == nil, url.password == nil else { return nil }
-        return "https://" + host.lowercased() + (url.port.map { ":\($0)" } ?? "")
+        guard let url, let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
+        #if TANDEM_FIXTURE
+        if url.scheme == "http" && ["127.0.0.1","localhost"].contains(host), let port = url.port {
+            return "http://\(host):\(port)"
+        }
+        #endif
+        guard url.scheme == "https" else { return nil }
+        return "https://" + host.lowercased() + (url.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? "")
     }
 
-    func open(_ address: String) throws {
+    func open(_ address: String, login:String = "", frames:String = "", privateStart:Bool = false) throws {
         let url = URL(string:address)
         guard address.isEmpty || Self.site(url) != nil else { throw Problem("Enter an HTTPS page or leave blank for the offline sample.") }
+        let auth = try Self.sites(login), embedded = try Self.sites(frames)
+        guard auth.isDisjoint(with:embedded) else { throw Problem("Keep identity providers out of the frame list.") }
+        clear()
         origin = Self.site(url)
-        document = UUID()
-        view?.stopLoading()
-        view?.navigationDelegate = nil
+        manual = privateStart && origin != nil
+        if manual { NotificationCenter.default.post(name:Notification.Name("TandemStopVoice"),object:nil) }
+        loginSites = auth
+        frameSites = embedded
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        if !frameSites.isEmpty {
+            let relay = FrameRelay()
+            relay.owner = self
+            config.userContentController.add(relay,contentWorld:.defaultClient,name:"tandemFrame")
+            config.userContentController.addUserScript(WKUserScript(source:Self.registration,injectionTime:.atDocumentStart,
+                                                                   forMainFrameOnly:false,in:.defaultClient))
+        }
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let web = WKWebView(frame:.zero,configuration:config)
         web.navigationDelegate = self
@@ -36,7 +180,7 @@ import WebKit
                               styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
             window?.isReleasedWhenClosed = false
         }
-        window?.title = "Tandem Web · " + (origin ?? "Offline sample")
+        updateTitle()
         window?.contentView = web
         window?.makeKeyAndOrderFront(nil)
         if let url, origin != nil { web.load(URLRequest(url:url)) }
@@ -46,7 +190,8 @@ import WebKit
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
-        let allowed = origin.map { Self.site(url) == $0 } ?? (url?.absoluteString == "about:blank")
+        let allowed = allows(url,main:action.targetFrame?.isMainFrame != false)
+        if !allowed || action.targetFrame == nil { blocked = "Blocked navigation · " + (Self.site(url) ?? "unsupported address") }
         decisionHandler(allowed && action.targetFrame != nil && !action.shouldPerformDownload ? .allow : .cancel)
     }
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
@@ -56,13 +201,16 @@ import WebKit
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         let url = response.response.url
-        let allowed = origin.map { Self.site(url) == $0 } ?? (url?.absoluteString == "about:blank")
+        let allowed = allows(url,main:response.isForMainFrame)
         decisionHandler(allowed && response.canShowMIMEType ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === view else { return }
         document = UUID()
-        identities.removeAll()
+        surfaces = []
+        invalidate()
+        updateTitle()
     }
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
@@ -76,14 +224,85 @@ import WebKit
     }
     private var fingerprints = [Int:String]()
     private var page = ""
-    func observe() async throws -> SceneState {
+    func observe(waitForUpdates:Bool = false) async throws -> SceneState {
+        guard !manual else { throw SignInRequired() }
+        if waitForUpdates {
+            let deadline = ContinuousClock.now.advanced(by:.seconds(45))
+            while ready, try await busy() {
+                guard ContinuousClock.now < deadline else { throw PageBusy() }
+                try await Task.sleep(for:.milliseconds(350))
+            }
+        }
+        return try await readControls()
+    }
+
+    private func busy() async throws -> Bool {
+        try Task.checkCancellation()
+        try await checkPage()
+        let script = """
+        if (\(Self.sensitiveForm)) return "private";
+        return document.readyState === 'loading' || !!document.querySelector('[aria-busy=true]') ? "busy" : "ready";
+        """
+        guard ready, !manual, selection == nil || targetFrame != nil else { throw Problem("Page or frame changed.") }
+        let status = try await view.callAsyncJavaScript(script,arguments:[:],in:targetFrame?.frame,contentWorld:.defaultClient) as? String
+        if status == "private" { throw SignInRequired() }
+        return status == "busy"
+    }
+
+    private static let sensitiveForm = #"""
+    (() => {
+        const roots=[document];
+        for (const root of roots) {
+            if (root.querySelector('input[type=password],input[autocomplete~="one-time-code" i],input[autocomplete~="username" i],input[autocomplete*="cc-" i],input[autocomplete~="current-password" i],input[autocomplete~="new-password" i]')) return true;
+            for (const element of root.querySelectorAll('*')) if (element.shadowRoot) roots.push(element.shadowRoot);
+        }
+        return false;
+    })()
+    """#
+
+    private func checkPage() async throws {
+        try Task.checkCancellation()
+        guard ready else { throw Problem("Web workspace closed or still loading.") }
+        guard !manual, Self.site(view.url) == origin else { throw SignInRequired() }
+        if selection != nil && targetFrame == nil { throw Problem("The frame changed. Choose its current version.") }
+        let before = scope
+        let verify = """
+        if (\(Self.sensitiveForm)) return "private";
+        if (!site) return "ok";
+        const matches = [...document.querySelectorAll('iframe')].filter(f=>{
+            try {return new URL(f.src).origin === site} catch {return false}
+        });
+        if(matches.length!==1)return "ambiguous";
+        const f=matches[0], r=f.getBoundingClientRect();
+        if(r.width<4||r.height<4||getComputedStyle(f).opacity==='0'||
+           (f.checkVisibility && !f.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))||
+           document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)!==f)return "hidden";
+        return "ok";
+        """
+        let status = try await view.callAsyncJavaScript(verify,arguments:["site":targetFrame?.origin ?? ""],in:nil,contentWorld:.defaultClient) as? String
+        guard ready, before == scope, !manual else { throw Problem("Web workspace changed or closed.") }
+        if status == "private" { throw SignInRequired() }
+        guard status == "ok" else { throw Problem("Expose one visible, unobstructed frame from that origin.") }
+    }
+
+    private func readControls() async throws -> SceneState {
         for _ in 0..<24 where view?.isLoading == true { try await Task.sleep(for:.milliseconds(100)) }
         let token = document
-        guard ready, let result = try await view.callAsyncJavaScript(Self.bridge,arguments:["command":"read"],in:nil,
-                contentWorld:.defaultClient) as? [String:Any],
-              let rows = result["rows"] as? [String], let location = result["page"] as? String,
-              token == document, ready else { throw Problem("Web workspace changed or closed.") }
+        let selected = selection
+        try await checkPage()
+        guard let view, token == document, selected == selection else { throw Problem("Web workspace changed or closed.") }
+        let url = view.url
+        let before = scope
         try Task.checkCancellation()
+        guard ready, !manual, let result = try await view.callAsyncJavaScript(Self.bridge,arguments:["command":"read","frameID":selected ?? ""],in:targetFrame?.frame,
+                contentWorld:.defaultClient) as? [String:Any],
+              before == scope, token == document, ready, !manual, url == view.url, selected == selection else { throw Problem("Web workspace changed or closed.") }
+        if result["private"] as? Bool == true { throw SignInRequired() }
+        guard let rows = result["rows"] as? [String], let location = result["page"] as? String else { throw Problem("Unavailable frame.") }
+        try Task.checkCancellation()
+        if observed != token || page != location || parentURL != url || observedFrame != selected { invalidate() }
+        observedFrame = selected
+        parentURL = url
         var controls = [Control]()
         fingerprints.removeAll()
         for json in rows {
@@ -96,22 +315,23 @@ import WebKit
                                     press:row.role == "button" || row.role == "link",replace:row.role == "field",
                                     checked:row.checked,expand:row.expand,reveal:row.reveal,options:row.options,identity:identities[row.id]))
         }
-        if observed != token || page != location { scope = UUID() }
         observed = token
         page = location
-        return SceneState(app:"Tandem Web",window:origin ?? "Offline sample",controls:controls,
+        let destination = (origin ?? "Offline sample") + (targetFrame.map { " → Frame " + $0.origin } ?? "")
+        return SceneState(app:"Tandem Web",window:destination,controls:controls,
                           truncated:result["partial"] as? Bool ?? true)
     }
 
     func apply(_ review: Review) async throws {
         let p = review.proposal, item = review.item
-        guard ready, observed == document, try p.validate(in:review.scene) == item,
+        try await checkPage()
+        guard ready, observed == document, !manual, observedFrame == selection, parentURL == view.url, try p.validate(in:review.scene) == item,
               item.identity == identities[item.id], let expected = fingerprints[item.id],
               try Policy.check(p,item,in:review.scene) == review.risk else { throw Problem("Expired page approval.") }
         try Task.checkCancellation()
-        let args: [String:Any] = ["command":p.operation.rawValue,"target":item.id,"expected":expected,
+        let args: [String:Any] = ["command":p.operation.rawValue,"frameID":selection ?? "","target":item.id,"expected":expected,
                                   "locationBefore":page,"replacement":p.finalValue(for:item) ?? ""]
-        guard try await view.callAsyncJavaScript(Self.bridge,arguments:args,in:nil,contentWorld:.defaultClient) as? Bool == true else {
+        guard try await view.callAsyncJavaScript(Self.bridge,arguments:args,in:targetFrame?.frame,contentWorld:.defaultClient) as? Bool == true else {
             throw Problem("Web control changed, disappeared or is covered. Review the page again.")
         }
     }
@@ -119,6 +339,8 @@ import WebKit
     // The isolated world holds node identities. Lookup, validation and action take
     // place in one synchronous turn. No site-provided selector or code is executed.
     private static let bridge = #"""
+    if (frameID ? (window===top || parent!==top || globalThis.tandemDocument!==frameID) : window!==top) return false;
+    if (\#(sensitiveForm)) return command==="read" ? {private:true} : false;
     const state = globalThis.tandemNodes ||= { ids:new WeakMap(), next:1 };
     const clean = s => (s||'').replace(/\s+/g,' ').trim();
     const rows = [], roots = [document];

@@ -102,6 +102,7 @@ enum LocalModel {
             Only Previous steps have happened. Select the first unfinished instruction in order.
             To open a closed section choose its expand action. Only after it opens can inner controls be seen.
             Use choose to select the exact option in replacement. Press a button only if asked.
+            For repeated requests like expand all, keep expanding the next closed matching section until none remain.
             A step cannot be completed while a requested section is Closed or a selected value differs.
             """
         } else if choosingWindow {
@@ -199,7 +200,8 @@ enum LocalModel {
             }
             // Generate only valid (operation, ID) pairs from the actual, visible input.
             let explicitWebAction = web && input.request.range(of:"(?i)(expand|select|choose|press|click|reveal|展开|选择|点击)",options:.regularExpression) != nil && input.scene.controls.contains { c in
-                !c.actions.isEmpty && input.request.localizedCaseInsensitiveContains(c.label) &&
+                !c.actions.isEmpty && (input.request.localizedCaseInsensitiveContains(c.label) ||
+                    (c.expand == true && input.request.range(of:"(?i)(expand (all|every)|展开所有|全部展开)",options:.regularExpression) != nil)) &&
                 !input.history.contains(where:{ $0.label.contains("“" + c.label + "”") })
             }
             let endings: [Operation] = choosingApp || choosingWindow || explicitWebAction ? [.needsInput,.blocked] : [.completed,.blocked,.needsInput,.unverified,.failed]

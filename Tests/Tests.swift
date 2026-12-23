@@ -329,6 +329,23 @@ struct Tests {
         let expand = Proposal(operation:.expand,target:7,summary:"Open")
         let allow = try Runtime().review(expand,item:box,scene:scene,live:true)
         try check(Policy.automatic(allow,web:true) && !Policy.automatic(allow,web:false),"web expansion restricted to web workspace")
+        var extended = Runtime(extended:true)
+        for n in 1...100 {
+            let current = n == 1 ? scene : SceneState(app:scene.app,window:"Step \(n)",controls:[box],truncated:false)
+            let step = try extended.review(expand,item:box,scene:current,live:true)
+            extended.record(step)
+            _ = extended.reconcile(current,request:"Read")
+            if n == 16 {
+                let context = extended.input(request:"Read",snapshot:current,plan:nil,visual:nil,omitted:[])
+                try check(context.history.count == 9 && context.history[0].result.contains("8 earlier") &&
+                          extended.history.count == 16, "bounded long-task context retains full ledger")
+                try check(rejects { _ = try extended.review(expand,item:box,scene:scene,live:true) },
+                          "cannot replay action after context rolls over")
+            }
+        }
+        let last = SceneState(app:scene.app,window:"New page",controls:[box],truncated:false)
+        try check(extended.maxCalls == 120 && rejects { _ = try extended.review(expand,item:box,scene:last,live:true) },
+                  "extended run stops before action 101")
         let danger = Control(id:8,role:"Web details",label:"Delete",value:"Closed",press:false,replace:false,expand:true)
         let deny = try Runtime().review(Proposal(operation:.expand,target:8,summary:"safe"),item:danger,scene:scene,live:true)
         try check(!Policy.automatic(deny,web:true),"planner cannot override risky labels")

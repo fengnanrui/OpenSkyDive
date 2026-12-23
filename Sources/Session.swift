@@ -43,6 +43,11 @@ final class Session: ObservableObject {
     @Published var live = false
     @Published var provider = Provider()
     @Published var target: Target?
+    @Published var extended = false
+    @Published private(set) var longRun = false
+    var maxSteps: Int { longRun ? Runtime.extendedActions : Self.limit }
+    var maxCalls: Int { longRun ? Runtime.extendedCalls : Self.callLimit }
+    @Published private(set) var started: Date?
     @Published var webMode = false
     @Published var address = ""
     lazy var browser = WebDesk()
@@ -52,6 +57,7 @@ final class Session: ObservableObject {
     @Published private(set) var automatic = false
     private var authorizedWindow: String?
     private var authorizedPage: UUID?
+    private var previewPage: UUID?
     var canContinueLocally: Bool {
         connection.local && (webRun || selected != nil) && !navigationRun && nextTarget == nil &&
         pixels == nil && visualText == nil && !readingImage && scene?.window.isEmpty == false &&
@@ -84,13 +90,16 @@ final class Session: ObservableObject {
         if phase == .paused { return "Paused · type or dictate a correction." }
         return events.last?.title ?? phase.rawValue
     }
-    func redirect(_ words:String) throws {
+    /// Only a live local turn may re-use the prior continuous grant. The next
+    /// observation still checks document, scope and control visibility.
+    func redirect(_ words:String, continueLocal:Bool = false) throws {
         let update = words.trimmingCharacters(in:.whitespacesAndNewlines)
         let context = question.isEmpty ? "" : "\nPrevious model question (context only): " + String(reflecting:question)
         let revised = request + context + "\nUser update (overrides earlier instructions): " + update
-        guard live, phase == .paused, !update.isEmpty, !Policy.sensitive(revised), revised.utf8.count <= 4000 else {
+        guard live, phase == .paused, !(webRun && browser.manual), !update.isEmpty, !Policy.sensitive(revised), revised.utf8.count <= 4000 else {
             throw Problem("Pause first. Use a short reply without private data.")
         }
+        automatic = continueLocal && connection.local && authorizedWindow != nil
         request = revised
         question = ""
         goalPlan = nil
@@ -122,7 +131,7 @@ final class Session: ObservableObject {
     private let plan: Plan
     private var task: Task<Void, Never>?
     private var run = UUID()
-    private var revision = UUID()
+    private(set) var revision = UUID()
     private var request = ""
 
     private var practice: PracticePlanner?
@@ -149,6 +158,8 @@ final class Session: ObservableObject {
         question = ""
         goalPlan = nil
         steps = 0
+        started = nil
+        longRun = false
         calls = 0
         phase = .ready
     }
@@ -159,6 +170,9 @@ final class Session: ObservableObject {
         clearLog()
         run = UUID()
         request = command
+        longRun = live && provider.local && extended
+        runtime = Runtime(extended:longRun)
+        started = Date()
         do {
             guard command.utf8.count <= 4000 else { throw Problem("Shorten your request to 4,000 UTF-8 bytes.") }
             if live {
@@ -167,6 +181,7 @@ final class Session: ObservableObject {
                 connection = provider
                 webRun = webMode
                 if webRun {
+                    guard !browser.manual else { throw Problem("Finish private sign-in first.") }
                     guard browser.ready else { throw Problem("Open a web workspace and wait for it to load.") }
                 } else {
                     navigationRun = navigate
@@ -186,8 +201,10 @@ final class Session: ObservableObject {
                 practice = try PracticePlanner(request: command, initial: note)
             }
             log("person.fill", "You", command)
+            let seconds = longRun ? 3600 : 300
+            if longRun { log("clock","Extended · 60 minutes", "100 actions · 120 local calls. Pause or stop at any time.") }
             timer = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(300)) } catch { return }
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
                 self?.expire()
             }
             draft = ""
@@ -196,7 +213,7 @@ final class Session: ObservableObject {
     }
 
     private func expire() {
-        log("clock", "Five minute run limit reached")
+        log("clock", "Run time limit reached")
         stop()
     }
 
@@ -230,7 +247,7 @@ final class Session: ObservableObject {
 
     func planDrop(_ id:UUID) {
         guard phase == .sharing, id == shareID, connection.local, let pair = dropPair, let scene,
-              !readingImage, calls < Self.callLimit else { return }
+              !readingImage, calls < maxCalls else { return }
         phase = .planning
         calls += 1
         log("arrow.right","Local drag planning",scene.window+" → "+pair.window.name)
@@ -285,6 +302,11 @@ final class Session: ObservableObject {
     func share(_ id: UUID, excluding omitted: Set<Int> = [], includePixels: Bool = false, pointer: Bool = false, continuous: Bool = false) {
         guard phase == .sharing, shareID == id, let scene, !readingImage else { return }
         guard dropPair == nil else { return }
+        if webRun && (previewPage != browser.scope || !browser.ready || browser.manual) {
+            pause()
+            log("pause.circle","Page changed. Resume to inspect again.")
+            return
+        }
         guard pixels == nil || (includePixels && omitted.isEmpty) else {
             visionError = "Unchecking a control cannot hide its pixels. Remove the image or include all controls and confirm the picture."
             return
@@ -340,8 +362,14 @@ final class Session: ObservableObject {
         log("pause.fill", "Pause requested", "Resume checks the target and asks again before sharing.")
     }
 
+    func signIn() {
+        guard !phase.active || webRun else { return }
+        if phase.active { pause() }
+        browser.beginSignIn()
+    }
+
     func resume() {
-        guard phase == .paused else { return }
+        guard phase == .paused, !webRun || !browser.manual else { return }
         question = ""
         log("play.fill", "Resumed")
         proceed()
@@ -512,7 +540,7 @@ final class Session: ObservableObject {
                 if let shared { snapshot = shared }
                 else {
                     if webRun {
-                        snapshot = try await browser.observe()
+                        snapshot = try await browser.observe(waitForUpdates:longRun && automatic)
                     } else if let selected {
                         if navigationRun, let native = desktop as? Desktop { await native.allowWindows(run) }
                         let base = try await observeSettled(selected)
@@ -547,6 +575,7 @@ final class Session: ObservableObject {
                         }
                     }
                     scene = snapshot
+                    previewPage = webRun ? browser.scope : nil
                     log("eye", "Observed \(snapshot.window.isEmpty ? snapshot.app : snapshot.window)",
                         "\(snapshot.controls.count) controls" + (snapshot.truncated ? " · Partial view" : ""))
                     if automatic && (snapshot.window != authorizedWindow ||
@@ -560,7 +589,7 @@ final class Session: ObservableObject {
                         return
                     }
                     if selected != nil || navigationRun || webRun {
-                        guard calls < Self.callLimit else { throw Problem("Model call limit reached.") }
+                        guard calls < maxCalls else { throw Problem("Model call limit reached.") }
                         shareID = UUID()
                         phase = .sharing
                         return
@@ -572,7 +601,7 @@ final class Session: ObservableObject {
                     try await Task.sleep(nanoseconds: delay)
                     proposal = try practice.next(in: snapshot)
                 } else {
-                    guard calls < Self.callLimit else { throw Problem("Model call limit reached.") }
+                    guard calls < maxCalls else { throw Problem("Model call limit reached.") }
                     calls += 1
                     var input = runtime.input(request:request,snapshot:snapshot,plan:goalPlan,visual:visual,omitted:omitted,next:nextTarget,image:image)
                     input.allowPointer = pointer ? true : nil
@@ -620,6 +649,16 @@ final class Session: ObservableObject {
                 phase = .reviewing
             } catch {
                 guard token == revision else { return }
+                if error is PageBusy && phase == .observing {
+                    question = "The page is still busy. Resume when it’s ready to check the result."
+                    pause()
+                    return
+                }
+                if error is SignInRequired && phase == .observing {
+                    question = "Web access paused. Complete sign-in privately, return to the original site and review again."
+                    signIn()
+                    return
+                }
                 if idleAfterApply != nil {
                     if error is CancellationError {
                         log("xmark", "Cancelled before dispatch")

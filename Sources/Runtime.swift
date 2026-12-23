@@ -4,6 +4,12 @@ import Foundation
 struct Runtime {
     static let actionLimit = 10
     static let callLimit = 14
+    static let extendedActions = 100
+    static let extendedCalls = 120
+    let extended: Bool
+    init(extended:Bool = false) { self.extended = extended }
+    var maxActions: Int { extended ? Self.extendedActions : Self.actionLimit }
+    var maxCalls: Int { extended ? Self.extendedCalls : Self.callLimit }
     private(set) var history = [Turn]()
     private var activatedApp: Target?
     private var accepted = [Review]()
@@ -52,7 +58,7 @@ struct Runtime {
     }
 
     func review(_ proposal: Proposal, item: Control, scene: SceneState, live: Bool) throws -> Review {
-        guard accepted.count < Self.actionLimit else { throw Problem("Reached the 10-action limit. Check the result before starting again.") }
+        guard accepted.count < maxActions else { throw Problem("Reached the \(maxActions)-action limit. Check the result before starting again.") }
         if accepted.contains(where: { $0.scene.sameView(as:scene) && $0.item.id == item.id && $0.item.label == item.label && $0.item.value == item.value &&
             $0.proposal.operation == proposal.operation && $0.proposal.text == proposal.text && $0.proposal.points == proposal.points }) {
             throw Problem("The same action was proposed on a previous view. Check the app before retrying.")
@@ -74,6 +80,12 @@ struct Runtime {
         }
         let scene = SceneState(app:snapshot.app, window:snapshot.window, controls:controls,
                                truncated:snapshot.truncated || !omitted.isEmpty)
-        return PlannerAPI.Input(request:request,scene:scene,history:history,plan:plan,visualText:visual,nextApp:next?.name,transfer:transfer,image:image)
+        // Keep the complete dispatch ledger for loop detection even when model context rolls over.
+        var recent = history
+        if extended && history.count > 8 {
+            recent = [Turn(operation:.unverified,label:"Earlier steps",
+                           result:"\(history.count-8) earlier actions omitted. Verify the current state.")] + Array(history.suffix(8))
+        }
+        return PlannerAPI.Input(request:request,scene:scene,history:recent,plan:plan,visualText:visual,nextApp:next?.name,transfer:transfer,image:image)
     }
 }

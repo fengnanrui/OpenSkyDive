@@ -67,10 +67,12 @@ final class Companion {
             status = nil
             return
         }
-        if !session.phase.active { conversation.close() }
+        if !session.phase.active && !quick { conversation.close() }
+        if session.live && session.webMode && session.browser.manual { conversation.close() }
+        conversation.progress(session)
         guard status == nil else { return }
         let area = screen.visibleFrame
-        let panel = ReplyPanel(contentRect:NSRect(x:area.maxX-386,y:area.minY+18,width:368,height:163),
+        let panel = ReplyPanel(contentRect:NSRect(x:area.maxX-386,y:area.minY+18,width:368,height:194),
                             styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.level = .floating
         panel.becomesKeyOnlyIfNeeded = false
@@ -79,7 +81,7 @@ final class Companion {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
-        panel.contentView = NSHostingView(rootView:MiniControls(session:session,chat:conversation,voice:conversation.voice))
+        panel.contentView = NSHostingView(rootView:MiniControls(session:session,chat:conversation,voice:conversation.voice,desk:session.browser))
         panel.orderFrontRegardless()
         status = panel
     }
@@ -100,12 +102,127 @@ private final class ReplyPanel: NSPanel {
 
 @MainActor final class Conversation: ObservableObject {
     let voice = Voice()
+    weak var composer: Voice?
     private let speaker = AVSpeechSynthesizer()
     @Published var reply = ""
     @Published var issue = ""
     @Published var speaking = false
     private var speechID = UUID()
     private var monitor: Task<Void,Never>?
+    @Published private(set) var audio: Duplex?
+    @Published private(set) var ready = false
+    private var deadline: Task<Void,Never>?
+    private var settle: Task<Void,Never>?
+    private var reuseGrant = false
+    private var heardRevision: UUID?
+    private var previousCue = ""
+    private var collected = ""
+    private var hearing = false
+
+    @available(macOS 26,*)
+    func connect(_ session:Session, offline:AVAudioFormat? = nil) async {
+        guard audio == nil, !voice.listening, session.live, session.provider.local,
+              !session.browser.manual, composer?.listening != true else { return }
+        guard reply.isEmpty else { issue = "Finish or clear the current reply first."; return }
+        silence()
+        issue = ""
+        let duplex = Duplex()
+        audio = duplex
+        duplex.onFault = { [weak self,weak duplex,weak session] reason in
+            guard let self, let duplex, self.audio === duplex else { return }
+            if self.ready { session?.pause() }
+            self.disconnect()
+            self.issue = reason
+        }
+        duplex.onWords = { [weak self,weak session,weak duplex] text,final in
+            guard let self, let session, let duplex, self.audio === duplex else { return }
+            self.heard(text,final:final,session:session)
+        }
+        do {
+            try await duplex.start(locale:voice.locale,offline:offline)
+            guard audio === duplex else { duplex.stop(); return }
+            guard !session.browser.manual, session.provider.local, session.live else { disconnect(); return }
+            ready = true
+            if offline == nil { progress(session) }
+            deadline = Task { [weak self] in
+                do { try await Task.sleep(for:.seconds(600)) } catch { return }
+                self?.disconnect()
+            }
+        } catch {
+            duplex.stop()
+            if audio === duplex {
+                disconnect()
+                issue = (error as? Problem)?.message ?? "Live Talk unavailable. Check audio and dictation."
+            }
+        }
+    }
+
+    func disconnect() {
+        deadline?.cancel()
+        settle?.cancel()
+        audio?.stop()
+        audio = nil
+        ready = false
+        hearing = false
+        heardRevision = nil
+        reuseGrant = false
+        collected = ""
+        previousCue = ""
+    }
+
+    func progress(_ session:Session) {
+        guard ready, let audio, !hearing, reply.isEmpty else { return }
+        let cue:String
+        switch session.phase {
+        case .reviewing: cue = "Review in Tandem. " + session.caption
+        case .sharing: cue = "Check what I can see in Tandem."
+        case .paused: cue = session.question.isEmpty ? "Paused." : session.question
+        case .planning where session.automatic && session.steps % 5 == 0:
+            cue = session.steps == 0 ? "Working locally." : "Completed \(session.steps) steps."
+        default: return
+        }
+        if previousCue != cue { previousCue = cue; audio.speak(cue) }
+    }
+
+    private func heard(_ text:String, final:Bool, session:Session) {
+        if session.browser.manual || !session.provider.local || !session.live { close(); return }
+        if !hearing {
+            reuseGrant = session.automatic && session.phase != .applying
+            hearing = true
+            if session.phase.active { session.pause() }
+            heardRevision = session.revision
+        }
+        settle?.cancel()
+        let command = text.lowercased().trimmingCharacters(in:.punctuationCharacters.union(.whitespacesAndNewlines))
+        if ["stop","stop now","停止","结束任务"].contains(command) { session.stop(); close(); return }
+        reply = collected + text
+        guard final else { return }
+        collected = reply + " "
+        settle = Task { [weak self,weak session] in
+            do { try await Task.sleep(for:.milliseconds(550)) } catch { return }
+            guard let self, let session, self.ready else { return }
+            let grant = self.reuseGrant
+            self.reuseGrant = false
+            self.hearing = false
+            self.collected = ""
+            if ["pause","wait","暂停","等等"].contains(command) {
+                self.reply = ""
+                self.progress(session)
+                return
+            }
+            guard session.phase == .paused, session.revision == self.heardRevision,
+                  session.provider.local, !session.browser.manual, !Policy.sensitive(self.reply) else { return }
+            if ["yes","ok","approve","确认","同意","好"].contains(command) {
+                self.issue = "Voice cannot approve. Recheck the action in Tandem."
+                return
+            }
+            do {
+                try session.redirect(self.reply,continueLocal:grant)
+                self.reply = ""
+                self.issue = ""
+            } catch { self.issue = error.localizedDescription }
+        }
+    }
 
     func speak(_ text:String, render: ((AVAudioBuffer)->Void)? = nil) {
         silence()
@@ -134,6 +251,7 @@ private final class ReplyPanel: NSPanel {
     }
 
     func talk(_ session:Session) {
+        guard audio == nil, !session.browser.manual, composer?.listening != true else { return }
         if voice.listening { voice.end(); silence(); return }
         voice.refresh()
         guard voice.speech, voice.mic else { issue = "Enable speech and microphone in Setup first."; return }
@@ -145,7 +263,7 @@ private final class ReplyPanel: NSPanel {
     }
 
     func receive(_ words:String, session:Session) {
-        guard !words.isEmpty else { return }
+        guard !words.isEmpty, !session.browser.manual else { return }
         silence()
         if session.phase.active { session.pause() }
         if ["stop","停止","停止。","stop."].contains(words.lowercased()) {
@@ -157,6 +275,7 @@ private final class ReplyPanel: NSPanel {
     }
 
     func send(_ session:Session) {
+        disconnect()
         guard !voice.listening else { issue = "Finish dictation before continuing."; return }
         silence()
         do {
@@ -170,7 +289,7 @@ private final class ReplyPanel: NSPanel {
             issue = ""
         } catch { issue = error.localizedDescription }
     }
-    func close() { voice.stop(); silence(); reply = ""; issue = "" }
+    func close() { disconnect(); voice.stop(); silence(); reply = ""; issue = "" }
 }
 
 struct ReplyField: View {
@@ -182,7 +301,7 @@ struct ReplyField: View {
             TextField("Reply or change direction…",text:$chat.reply)
                 .textFieldStyle(.roundedBorder).focused($focused)
                 .onChange(of:focused) { _,inside in
-                    if inside { chat.silence(); if session.phase.active { session.pause() } }
+                    if inside { chat.disconnect(); chat.silence(); if session.phase.active { session.pause() } }
                 }
                 .onReceive(NotificationCenter.default.publisher(for:.tandemFocusReply)) { _ in focused = true }
                 .onSubmit { chat.send(session) }
@@ -198,6 +317,7 @@ private struct MiniControls: View {
     @ObservedObject var session: Session
     @ObservedObject var chat: Conversation
     @ObservedObject var voice: Voice
+    @ObservedObject var desk: WebDesk
     @State private var shown = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
@@ -208,11 +328,18 @@ private struct MiniControls: View {
                           systemImage:"paperplane.fill").foregroundStyle(Color.sea).fontWeight(.semibold)
                 }.buttonStyle(.plain)
                 Spacer()
-                Button { if chat.speaking { chat.silence() } else { chat.speak(session.caption) } } label: {
+                Button {
+                    if let audio = chat.audio {
+                        if audio.speaking { audio.silence() } else { audio.speak(session.caption) }
+                    } else if chat.speaking { chat.silence() } else { chat.speak(session.caption) }
+                } label: {
                     Image(systemName:chat.speaking ? "speaker.slash.fill":"speaker.wave.2")
                 }.help("Read aloud or silence")
                 if session.phase.active {
-                    Button { if session.phase == .paused { session.resume() } else { session.pause() } } label: {
+                    Button {
+                        chat.disconnect()
+                        if session.phase == .paused { session.resume() } else { session.pause() }
+                    } label: {
                         Image(systemName:session.phase == .paused ? "play.fill" : "pause.fill")
                     }.accessibilityLabel(session.phase == .paused ? "Resume" : "Pause")
                     Button("Stop",role:.destructive) { session.stop() }
@@ -230,17 +357,32 @@ private struct MiniControls: View {
                         try? await Task.sleep(for:.milliseconds(12))
                     }
                 }
+            if desk.manual {
+                Label("Private sign-in · microphone off",systemImage:"lock.fill").font(.caption)
+            } else if #available(macOS 26,*), session.provider.local {
+                HStack {
+                    Button {
+                        if chat.audio != nil { chat.disconnect() }
+                        else { Task { await chat.connect(session) } }
+                    } label: {
+                        Label(chat.audio == nil ? "Live Talk" : "End Live Talk",systemImage:"waveform")
+                            .foregroundStyle(chat.audio == nil ? Color.sea : .red)
+                    }.disabled(voice.listening)
+                    Text(chat.audio == nil ? "Mic + read aloud · auto-replan" : (chat.ready ? "Listening · up to 10 min" : "Starting audio…"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 Button { chat.talk(session) } label: {
                     Image(systemName:voice.listening ? "stop.circle.fill":"mic.fill")
                         .foregroundStyle(voice.listening ? Color.red : .sea)
-                }.help("Talk · listen while reading aloud. Dictation stays in the draft.")
-                ReplyField(session:session,chat:chat)
+                }.disabled(chat.audio != nil || desk.manual).help("Talk · listen while reading aloud. Dictation stays in the draft.")
+                ReplyField(session:session,chat:chat).disabled(desk.manual)
             }
             Text(!chat.issue.isEmpty ? chat.issue : !voice.issue.isEmpty ? voice.issue :
                  (voice.listening ? "Listening locally · click mic to finish" : "Replies replan · approvals stay in Tandem"))
                 .foregroundStyle(.secondary).font(.caption).lineLimit(1)
-        }.padding(13).frame(width:368,height:163).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+        }.padding(13).frame(width:368,height:194).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
             .onChange(of:voice.transcript) { _,words in chat.receive(words,session:session) }
             .onReceive(NotificationCenter.default.publisher(for:.tandemStopVoice)) { _ in chat.close() }
     }

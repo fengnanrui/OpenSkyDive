@@ -1,0 +1,78 @@
+import AppKit
+import AVFoundation
+
+@main enum DuplexRun {
+    @MainActor static func main() async {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        guard #available(macOS 26,*) else { exit(1) }
+        let chat = Conversation()
+        chat.voice.locale = Locale(identifier:"en_US")
+        let session = Session()
+        session.live = true
+        session.webMode = true
+        session.provider.local = true
+        func wait(_ name:String,seconds:Double = 60,_ condition:()->Bool) async throws {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !condition() && Date() < deadline { try await Task.sleep(for:.milliseconds(100)) }
+            guard condition() else { throw Problem("Timeout: "+name) }
+        }
+        func clip(_ name:String) throws -> AVAudioFile {
+            try AVAudioFile(forReading:URL(fileURLWithPath:".build/v4/"+name+".aiff"))
+        }
+        func feed(_ name:String,_ stream:Duplex) async throws {
+            let file = try clip(name)
+            let format = file.processingFormat
+            let size = AVAudioFrameCount(format.sampleRate/25)
+            for _ in 0..<(Int(file.length)/Int(size)+1+65) {
+                let b = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:size)!
+                if file.framePosition < file.length { try file.read(into:b,frameCount:size) }
+                else {
+                    b.frameLength = size
+                    for c in 0..<Int(format.channelCount) { b.floatChannelData![c].initialize(repeating:0,count:Int(size)) }
+                }
+                stream.feed(b)
+                try await Task.sleep(for:.milliseconds(40))
+            }
+        }
+        do {
+            try session.browser.open("")
+            try await Task.sleep(for:.seconds(1))
+            session.draft = "Expand Catalog and Filters. Select West for Region."
+            session.start()
+            try await wait("web controls") { session.phase == .sharing }
+            session.share(session.shareID,continuous:true)
+            try await wait("initial decision") { session.phase == .reviewing }
+            guard let old = session.review, old.proposal.text == "West" else { throw Problem("Missing West") }
+            let file = try clip("correction")
+            let cancelled = Duplex()
+            cancelled.stop()
+            do {
+                try await cancelled.start(locale:chat.voice.locale,offline:file.processingFormat)
+                throw Problem("A stopped audio graph restarted")
+            } catch is CancellationError { print("PASS cancelled startup stays closed") }
+            await chat.connect(session,offline:file.processingFormat)
+            guard chat.ready, let stream = chat.audio else { throw Problem("Audio not ready") }
+            stream.speak(String(repeating:"The region selection is waiting for your review. ",count:5))
+            try await wait("rendering",seconds:8) { stream.outputFrames > 480 }
+            let frames = stream.outputFrames
+            try await feed("correction",stream)
+            print("Duplex",stream.outputFrames,"rendered frames, interruptions",stream.interrupted,"phase",session.phase,chat.reply,chat.issue)
+            guard stream.outputFrames > frames, stream.interrupted>0, session.steps == 2 else { throw Problem("No overlapping playback or approval bypass") }
+            session.approve(old.id,confirmed:true)
+            try await wait("revised plan",seconds:30) { session.phase == .reviewing && session.review?.id != old.id }
+            guard let changed = session.review, changed.proposal.text=="East", changed.risk == .consequential else { throw Problem("Wrong revised plan") }
+            print("PASS synthesized correction interrupted real PCM playback, rejected old approval, Apple model West → East")
+            session.approve(changed.id,confirmed:true)
+            try await wait("readback") { session.steps == 3 && session.phase != .observing }
+            guard try await session.browser.view.evaluateJavaScript("document.querySelector('select').value") as? String == "East" else { throw Problem("Independent readback failed") }
+            try await feed("stop",stream)
+            try await wait("spoken stop",seconds:10) { session.phase == .stopped && chat.audio == nil }
+            print("PASS continuous stream second utterance stopped task, independent DOM East, microphone never attached")
+        } catch {
+            print("FAIL",error,session.phase,chat.reply,chat.issue)
+            for e in session.events.suffix(9) { print(e.title,e.detail) }
+            chat.close()
+            exit(1)
+        }
+    }
+}

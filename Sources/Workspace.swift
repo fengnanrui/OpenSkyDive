@@ -38,6 +38,10 @@ struct Workspace: View {
             }
         }.background(Color.canvas).tint(.sea).frame(minWidth: 950, minHeight: 670)
             .sheet(isPresented: $setup) { Setup(session: session, voice: voice) }
+            .onAppear { Companion.shared.conversation.composer = voice }
+            .onChange(of:voice.locale,initial:true) { _, locale in Companion.shared.conversation.voice.locale = locale }
+            .onChange(of:session.provider.local) { _,_ in Companion.shared.conversation.close() }
+            .onChange(of:session.webMode) { _,_ in Companion.shared.conversation.close() }
             .onChange(of: voice.transcript) { _, words in session.draft = prefix + words }
             .onChange(of:session.activeTarget) { _,_ in omitted.removeAll() }
             .onChange(of:session.stage) { _,_ in omitted.removeAll() }
@@ -57,6 +61,7 @@ struct Workspace: View {
 
     var progress: String {
         switch session.phase {
+        case .observing where session.longRun && session.webMode: return "Checking the page and waiting for updates…"
         case .observing: return "Reading the current window…"
         case .planning: return session.live ? "Waiting for \(session.provider.display)…" : "Checking the practice note…"
         case .stopping, .pausing: return "Waiting for the current action to settle…"
@@ -73,7 +78,7 @@ struct Workspace: View {
             }.padding(.horizontal, 12).padding(.vertical, 7).background(Color.wash, in: Capsule())
             if session.automatic { Label("Auto",systemImage:"forward.fill").foregroundStyle(Color.sea) }
             if session.phase.active || session.steps > 0 {
-                Text("\(session.steps)/\(Session.limit) actions" + (session.live ? " · \(session.calls)/\(Session.callLimit) calls" : "")).monospacedDigit().foregroundStyle(.secondary)
+                Text("\(session.steps)/\(session.maxSteps) actions" + (session.live ? " · \(session.calls)/\(session.maxCalls) calls" : "")).monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer()
             if session.phase.active {
@@ -171,6 +176,8 @@ struct Workspace: View {
                 HStack {
                     Button {
                         if voice.listening { voice.end(); return }
+                        guard !session.browser.manual else { voice.issue = "Finish private sign-in before using the microphone."; return }
+                        Companion.shared.conversation.close()
                         voice.refresh()
                         guard voice.mic && voice.speech else { setup = true; return }
                         prefix = session.draft + (session.draft.isEmpty ? "" : " ")
