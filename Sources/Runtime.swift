@@ -48,7 +48,7 @@ struct Runtime {
         return Outcome(message:result, verified:verified,
                        goalReached:verified && ResultCheck.matchesGoal(request,last),
                        transferWritten:verified && op.writesText && last.proposal.text == transfer,
-                       uncertainWrite:!verified && (op.writesText || [.check,.uncheck,.setSlider].contains(op)))
+                       uncertainWrite:!verified && (op.writesText || [.choose,.check,.uncheck,.setSlider].contains(op)))
     }
 
     func review(_ proposal: Proposal, item: Control, scene: SceneState, live: Bool) throws -> Review {

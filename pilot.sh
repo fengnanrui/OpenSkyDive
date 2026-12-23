@@ -27,5 +27,5 @@ if [[ ${1:-} == package ]]; then
     .build/pilot/Packaged "$tandem" "$board" pointer
     exit 0
 fi
-swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer}.swift Tests/Pilot.swift -o .build/pilot/verify
+swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/Pilot.swift -o .build/pilot/verify
 .build/pilot/verify "$app" "$@"

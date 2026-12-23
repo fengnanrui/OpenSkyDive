@@ -10,6 +10,6 @@ if [[ "${1:-}" == "--preview" ]]; then
     swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" "${sources[@]}" Tests/Preview.swift -o .build/preview
     .build/preview
 else
-    swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer}.swift Tests/Tests.swift -o .build/tests
+    swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/Tests.swift -o .build/tests
     .build/tests
 fi

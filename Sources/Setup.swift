@@ -46,7 +46,7 @@ struct Setup: View {
                 Button("Refresh", systemImage: "arrow.clockwise") { voice.refresh() }.buttonStyle(.link)
             }
             permission("Accessibility", "Read and operate a selected window in Live Mac.", voice.accessibility) { Access.request() }
-            permission("Microphone", "Capture audio only during dictation.", voice.mic) { voice.requestMic() }
+            permission("Microphone", "Audio only during Dictate or Talk. Talk also reads aloud.", voice.mic) { voice.requestMic() }
             permission("Speech Recognition", "Transcribe locally with a supported system language.", voice.speech) { voice.requestSpeech() }
             permission("Screen Recording (optional)", "For OCR, window images and optional on-device display analysis.", CGPreflightScreenCaptureAccess()) { _ = CGRequestScreenCaptureAccess() }
             Text("Typed demos need no permissions. If a request was denied, review Tandem in System Settings → Privacy & Security, then refresh. Images are optional and reviewed before use.")

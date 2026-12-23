@@ -90,7 +90,7 @@ struct PointerPath {
         try requirePosition()
     }
 
-    func send(_ op: Operation, check: (CGPoint) throws -> Void) async throws {
+    func send(_ op: Operation, to destination: CGPoint? = nil, check: (CGPoint) throws -> Void) async throws {
         let start = points[0]
         try check(start)
         if op == .wheelDown || op == .wheelUp {
@@ -112,6 +112,12 @@ struct PointerPath {
             event.setIntegerValueField(.mouseEventClickState,value:1)
             return event
         }
+        if let destination {
+            for i in 1...24 {
+                let t = CGFloat(i)/24
+                try check(CGPoint(x:start.x+(destination.x-start.x)*t,y:start.y+(destination.y-start.y)*t))
+            }
+        }
         let down = try mouse(.leftMouseDown,at:start)
         let up = try mouse(.leftMouseUp,at:start)
         try requirePosition()
@@ -119,17 +125,26 @@ struct PointerPath {
         // Balance the system mouse-down even when the task is cancelled mid-drag.
         defer { up.post(tap:.cghidEventTap) }
         guard op == .drag else { return }
-        let end = points[1]
+        let end = destination ?? points[1]
         do {
             for i in 1...24 {
                 try await Task.sleep(for:.milliseconds(16))
                 let t = CGFloat(i)/24
                 let p = CGPoint(x:start.x + (end.x-start.x)*t,y:start.y + (end.y-start.y)*t)
                 try check(p)
+                if destination != nil {
+                    guard let cursor = CGEvent(source:nil)?.location, hypot(cursor.x-up.location.x,cursor.y-up.location.y) < 3 else {
+                        throw Problem("Pointer moved during drag.")
+                    }
+                }
                 try Task.checkCancellation()
                 let event = try mouse(.leftMouseDragged,at:p)
                 up.location = p
                 event.post(tap:.cghidEventTap)
+            }
+            if destination != nil {
+                try await Task.sleep(for:.milliseconds(160))
+                try check(end)
             }
         } catch {
             throw Problem("Drag interrupted. Mouse released at the last position. Inspect the result.")

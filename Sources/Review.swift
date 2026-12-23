@@ -5,6 +5,7 @@ struct Decision: View {
     let review: Review
     @State private var confirmed = false
     @State private var editing = false
+    @State private var editingEnd = false
     @State private var armed = false
 
     var body: some View {
@@ -18,7 +19,27 @@ struct Decision: View {
                         .help("Outline the last observed position for two seconds")
                 }
             }
-            if let frame = session.reviewFrame, let image = frame.image, let points = review.proposal.points {
+            if let pair = session.dropPair, let a = pair.source.image, let b = pair.destination.image, let points = review.proposal.points {
+                HStack {
+                    ForEach([false,true],id:\.self) { end in
+                        Button { editingEnd = end; editing = true } label: {
+                            VStack {
+                                PointerMap(image:end ? b : a,points:end ? Array(points.suffix(2)) : Array(points.prefix(2)))
+                                    .frame(width:200,height:96)
+                                Text(end ? "Adjust drop point" : "Adjust start")
+                            }
+                        }.buttonStyle(.plain)
+                    }
+                    Text("Real mouse. Stop releases at the last position.").font(.callout)
+                }.sheet(isPresented:$editing) {
+                    PointerEditor(image:editingEnd ? b : a,points:editingEnd ? Array(points.suffix(2)) : Array(points.prefix(2))) { newPoint in
+                        let path = editingEnd ? Array(points.prefix(2))+newPoint : newPoint+Array(points.suffix(2))
+                        let ok = session.adjustPointer(review.id,points:path)
+                        if ok { editing = false }
+                        return ok
+                    }
+                }
+            } else if let frame = session.reviewFrame, let image = frame.image, let points = review.proposal.points {
                 HStack {
                     PointerMap(image:image,points:points).frame(width:220,height:116)
                     VStack(alignment:.leading) {
@@ -44,6 +65,7 @@ struct Decision: View {
                         value(review.proposal.operation == .handoff ? "Destination process" : (review.proposal.operation.pointer ? "Path in thousandths" : "Current value"), review.item.value)
                     }
                     if let replacement = review.proposal.finalValue(for:review.item) { value(review.proposal.operation == .handoff ? "Carry to next app · no typing yet" : "New value", replacement) }
+                    if let list = review.item.options { Text("Options · " + list.joined(separator:", ")) }
                     if let path = review.item.path {
                         Text(path).font(.caption.monospaced()).foregroundStyle(.secondary)
                     }
@@ -90,12 +112,22 @@ struct SharePreview: View {
     @Binding var omitted: Set<Int>
     @State private var armed = false
     @State private var includePixels = false
+    @State private var continuous = false
     @State private var pointer = false
     @State private var zoom = false
     @State private var originalSize = false
 
     @ViewBuilder var vision: some View {
-        if let frame = session.pixels, let image = frame.image {
+        if let pair = session.dropPair, let a = pair.source.image, let b = pair.destination.image {
+            HStack {
+                Image(decorative:a,scale:1).resizable().scaledToFit().frame(width:132,height:82)
+                Image(systemName:"arrow.right")
+                Image(decorative:b,scale:1).resizable().scaledToFit().frame(width:132,height:82)
+                Button("Remove") { session.readWindow(id) }
+            }
+            Toggle("Use both images locally to plan a drag to " + pair.window.name,isOn:$includePixels).disabled(!armed || !omitted.isEmpty)
+            if !omitted.isEmpty { Text("Restore excluded controls or remove both images.").foregroundStyle(.orange) }
+        } else if let frame = session.pixels, let image = frame.image {
             HStack {
                 Button { zoom = true } label: {
                     Image(decorative:image,scale:1).resizable().scaledToFit().frame(width:106,height:72)
@@ -137,6 +169,13 @@ struct SharePreview: View {
                     Button("Read text") { session.readWindow(id) }
                     Button("Window image",systemImage:"photo") { session.readWindow(id,scope:.window) }
                     if session.provider.local {
+                        if session.dropWindows.isEmpty {
+                            Button("Drag across…") { session.inspectDrop(id) }
+                        } else {
+                            Menu("Drop in…") {
+                                ForEach(session.dropWindows) { w in Button(w.name) { session.inspectDrop(id,to:w) } }
+                            }
+                        }
                         Button("Full display",systemImage:"display") { session.readWindow(id,scope:.display) }
                             .help("Preview all visible apps on the target display except Tandem. Local model only.")
                     }
@@ -148,19 +187,24 @@ struct SharePreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(session.provider.local ? "Use this observation on device?" : "Share this observation once?", systemImage: "network").font(.headline)
-            vision
+            if session.canContinueLocally && omitted.isEmpty {
+                Toggle("Continue locally · read updated controls here, auto-scroll, focus or expand. Review writes and clicks.",isOn:$continuous)
+                    .fixedSize(horizontal:false,vertical:true).disabled(!armed)
+            }
+            if !continuous { vision }
             if let error = session.visionError { Text(error).foregroundStyle(.orange) }
             Text(session.provider.destination).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
             Text("Uncheck controls to exclude them. The planner also receives your request, plan, prior action summaries and any OCR text shown.").fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    Text(session.taskText).foregroundStyle(.secondary)
                     if let next = session.nextTarget { Text("Next app · " + next.name).bold() }
                     if let data = session.carriedText { Text("Approved data · " + data).bold() }
                     if let text = session.visualText { Text("OCR · " + text).foregroundStyle(Color.sea) }
                     Text(scene.app + " / " + scene.window + (scene.truncated ? " · Partial view" : "")).bold()
                     ForEach(scene.controls) { item in
                         Toggle(isOn:Binding(get:{ !omitted.contains(item.id) },set:{ included in
-                            if included { omitted.remove(item.id) } else { omitted.insert(item.id) }
+                            if included { omitted.remove(item.id) } else { continuous = false; omitted.insert(item.id) }
                         })) {
                             VStack(alignment:.leading) {
                                 if let path = item.path { Text(path).font(.caption.monospaced()).foregroundStyle(.secondary) }
@@ -174,7 +218,11 @@ struct SharePreview: View {
             }.frame(maxHeight: 180).panel()
             HStack {
                 Button("Decline & stop") { session.stop(rejected: true) }
-                Button(session.provider.local ? "Plan locally" : "Share & plan") { session.share(id, excluding: omitted, includePixels:includePixels, pointer:pointer) }.buttonStyle(Solid()).disabled(!armed || session.readingImage || (session.pixels != nil && (!includePixels || !omitted.isEmpty)))
+                if session.dropPair != nil {
+                    Button("Plan drag locally") { session.planDrop(id) }.buttonStyle(Solid()).disabled(!armed || !includePixels || !omitted.isEmpty)
+                } else {
+                Button(session.provider.local ? "Plan locally" : "Share & plan") { session.share(id, excluding: omitted, includePixels:session.pixels != nil && includePixels, pointer:session.pixels != nil && pointer, continuous:continuous) }.buttonStyle(Solid()).disabled(!armed || session.readingImage || (session.pixels != nil && (!includePixels || !omitted.isEmpty)))
+                }
                 Spacer()
             }
         }.padding(18).panel(Color.wash)

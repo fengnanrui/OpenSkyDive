@@ -412,3 +412,100 @@ extension Desktop {
         try await path.send(action.operation,check:check)
     }
 }
+
+extension Desktop {
+    func drop(_ approval:Review, pair:DropPair, from target:Target, run:UUID) async throws {
+        guard approval.risk == .consequential, try pair.item(approval.proposal) == approval.item,
+              let before = snapshots[run]?[target], before.scene == approval.scene.withoutApps else {
+            throw Problem("Expired window pair.")
+        }
+        let fresh = try read(target,matching:before,windows:navigating.contains(run))
+        guard fresh.scene == before.scene, CFEqual(fresh.window,before.window),
+              bounds(before.window) == pair.source.bounds.integral else { throw Problem("Source changed.") }
+        let receiver = pair.window.target
+        let app = AXUIElementCreateApplication(target.id)
+        let second = AXUIElementCreateApplication(receiver.id)
+        AXUIElementSetMessagingTimeout(second,0.3)
+        let candidates = (attribute(second,kAXWindowsAttribute) as? [AXUIElement] ?? []).filter {
+            string($0,kAXTitleAttribute) == pair.window.title && bounds($0) == pair.destination.bounds.integral
+        }
+        guard candidates.count == 1, let other = candidates.first else { throw Problem("Cannot identify the receiving window.") }
+        let (a,b) = try pair.endpoints(approval.proposal)
+        let start = a.points[0], end = b.points[0]
+        try await MainActor.run {
+            try Task.checkCancellation()
+            guard let active = NSRunningApplication(processIdentifier:target.id), active.launchDate == target.launched,
+                  NSRunningApplication(processIdentifier:receiver.id)?.launchDate == receiver.launched else {
+                throw Problem("One application restarted.")
+            }
+            if Bundle.main.bundleIdentifier == "local.tandem.mac" {
+                NSApp.yieldActivation(to:active)
+                for w in NSApp.windows where w.isVisible && w.level == .normal && !(w is NSPanel) { w.orderBack(nil) }
+            }
+        }
+        try Task.checkCancellation()
+        _ = AXUIElementPerformAction(other,kAXRaiseAction as CFString)
+        try bringForward(app)
+        _ = AXUIElementPerformAction(before.window,kAXRaiseAction as CFString)
+        try await Task.sleep(for:.milliseconds(350))
+        func endpoint(_ point:CGPoint,_ window:AXUIElement,_ owner:pid_t) throws {
+            var hit:AXUIElement?
+            var pid:pid_t = 0
+            let system = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(system,0.3)
+            guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success,
+                  let hit, AXUIElementGetPid(hit,&pid) == .success, pid == owner,
+                  CFEqual(hit,window) || attribute(hit,kAXWindowAttribute).map({ CFEqual($0,window) }) == true else {
+                throw Problem("Expose both window contents before dragging.")
+            }
+            let role = string(hit,kAXRoleAttribute)
+            let label = string(hit,kAXTitleAttribute) + " " + string(hit,kAXDescriptionAttribute)
+            guard !role.isEmpty, safeToRead(hit,role:role), !ControlPolicy.protected(role:role,subrole:""),
+                  !Policy.sensitive(string(hit,kAXValueAttribute)),
+                  ![kAXSheetRole,kAXMenuRole,kAXMenuItemRole,kAXMenuBarRole].contains(role)
+            else { throw Problem("Protected drag endpoint.") }
+            _ = try Policy.check(approval.proposal,Control(id:-5,role:role,label:label,value:"",press:false,replace:false),in:approval.scene)
+        }
+        func checkRoute(_ point:CGPoint) throws {
+            guard let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]]
+            else { throw Problem("Cannot inspect window order.") }
+            guard NSRunningApplication(processIdentifier:target.id)?.launchDate == target.launched,
+                  NSRunningApplication(processIdentifier:receiver.id)?.launchDate == receiver.launched else {
+                throw Problem("The application changed during drag.")
+            }
+            var visible = Set<CGWindowID>()
+            var top:CGWindowID?
+            for row in all {
+                guard let layer = row[kCGWindowLayer as String] as? Int, layer >= 0,
+                      let id = row[kCGWindowNumber as String] as? CGWindowID,
+                      let info = row[kCGWindowBounds as String] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation:info) else { continue }
+                if id == a.windowID || id == b.windowID {
+                    let first = id == a.windowID
+                    guard rect.integral == (first ? pair.source : pair.destination).bounds.integral,
+                          row[kCGWindowOwnerPID as String] as? pid_t == (first ? target.id : receiver.id) else { throw Problem("Window moved.") }
+                    visible.insert(id)
+                }
+                if top == nil && layer == 0 && rect.contains(point) { top = id }
+            }
+            guard visible.count == 2, top == a.windowID || top == b.windowID ||
+                (top == nil && !pair.source.bounds.contains(point) && !pair.destination.bounds.contains(point))
+            else { throw Problem("A third window intersects the drag. Place the windows next to one another.") }
+        }
+        guard attribute(app,kAXFrontmostAttribute) as? Bool == true,
+              attribute(app,kAXFocusedWindowAttribute).map({ CFEqual($0,before.window) }) == true else {
+            throw Problem("Source is not in front.")
+        }
+        try endpoint(start,before.window,target.id)
+        try endpoint(end,other,receiver.id)
+        try checkRoute(start)
+        try checkRoute(end)
+        try await a.position()
+        let now = try await DropPair.capture(target,scene:before.scene,to:pair.window)
+        try a.recheck(pair.source,now.source)
+        try b.recheck(pair.destination,now.destination)
+        try endpoint(start,before.window,target.id)
+        try endpoint(end,other,receiver.id)
+        try await a.send(.drag,to:end,check:checkRoute)
+    }
+}

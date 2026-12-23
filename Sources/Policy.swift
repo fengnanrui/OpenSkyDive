@@ -15,6 +15,16 @@ enum Policy {
             app.range(of: "(?i)(terminal|iterm|keychain|system settings|passwords|script editor|系统设置|终端|钥匙串)", options: .regularExpression) == nil
     }
 
+    // A model cannot declare a step safe. Only named, readback-capable
+    // navigation primitives on the current, explicitly authorized surface qualify.
+    static func automatic(_ review: Review, web: Bool) -> Bool {
+        guard review.risk == .regular else { return false }
+        let op = review.proposal.operation, item = review.item
+        if web { return op == .reveal || op == .expand }
+        return (op == .focus && item.canFocus == true) ||
+               ([.scrollDown,.scrollUp].contains(op) && item.scroll == true)
+    }
+
     static func check(_ p: Proposal, _ c: Control, in scene: SceneState) throws -> Risk {
         let label = c.label + " " + c.value
         if scene.controls.contains(where: { $0.id != c.id && $0.label == c.label && $0.role == c.role &&
@@ -26,8 +36,8 @@ enum Policy {
               !(p.finalValue(for:c) ?? "").unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.value == 0x200B }) else {
             throw Problem("Local policy blocked a protected action or sensitive value.")
         }
-        let serious = label.range(of: "(?i)(send|post|publish|confirm|save|delete|erase|remove|pay|buy|purchase|transfer|submit|order|share|upload|checkout|install|close|quit|trash|accept|approve|continue|allow|发送|删除|保存|付款|支付|提交|发布|购买|转账|清空|同意|确认|允许)", options: .regularExpression) != nil
-        let modifiesControl = [.handoff, .check, .uncheck, .setSlider, .openApp, .switchWindow].contains(p.operation) || p.operation.pointer
+        let serious = (p.operation == .expand ? c.label : label).range(of: "(?i)(send|post|publish|confirm|save|delete|erase|remove|pay|buy|purchase|transfer|submit|order|share|upload|checkout|install|close|quit|trash|accept|approve|continue|allow|发送|删除|保存|付款|支付|提交|发布|购买|转账|清空|同意|确认|允许)", options: .regularExpression) != nil
+        let modifiesControl = [.choose, .dragAcross, .handoff, .check, .uncheck, .setSlider, .openApp, .switchWindow].contains(p.operation) || p.operation.pointer || (c.role.hasPrefix("Web ") && (p.operation.writesText || p.operation == .press))
         return modifiesControl || serious || (p.operation.writesText && !c.value.isEmpty) ? .consequential : .regular
     }
 }
@@ -43,6 +53,9 @@ enum ResultCheck {
               field.label == review.item.label, field.role == review.item.role else { return false }
         let action = review.proposal
         switch action.operation {
+        case .choose: return field.value == action.text
+        case .expand: return field.expand == false
+        case .reveal: return field.reveal == false
         case .replace, .append:
             // AX values with an unreadable or clipped suffix cannot prove a write.
             return field.replace && field.value == action.finalValue(for:review.item) && field.value != review.item.value

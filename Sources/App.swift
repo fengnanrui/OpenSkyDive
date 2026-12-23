@@ -44,6 +44,9 @@ private struct Tray: View {
             NSApp.activate(ignoringOtherApps:true)
             open(id:"workspace")
         }
+        if session.live {
+            Button("Quick reply · ⌃⌥⌘Return") { Companion.shared.invoke(3) }
+        }
         if session.phase.active {
             Button(session.phase == .paused ? "Resume" : "Pause") {
                 if session.phase == .paused { session.resume() } else { session.pause() }

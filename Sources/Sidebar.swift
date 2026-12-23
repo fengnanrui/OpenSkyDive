@@ -29,7 +29,16 @@ struct Sidebar: View {
                     session.clearLog()
                     if live { refresh() }
                 }
-            if session.live { desktop } else { practice }
+            if session.live {
+                Picker("Workspace",selection:$session.webMode) {
+                    Text("Apps").tag(false)
+                    Text("Web").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().disabled(locked)
+                    .onChange(of:session.webMode) { _,_ in session.clearLog() }
+                ScrollView {
+                    if session.webMode { web } else { desktop }
+                }
+            } else { practice }
             Divider()
             HStack(spacing: 10) {
                 Image(systemName: session.live ? "network" : "lock.shield").font(.title2).foregroundStyle(Color.sea)
@@ -73,6 +82,26 @@ struct Sidebar: View {
         if let target = session.target, !apps.contains(target) { session.target = nil }
         if !session.destinations.allSatisfy(apps.contains) { session.destinations = [] }
         voice.refresh()
+    }
+
+    var web: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Caption("Private web workspace")
+            TextField("https://… or blank for sample",text:$session.address)
+                .textFieldStyle(.roundedBorder)
+            Button("Open web window",systemImage:"safari") {
+                do { try session.browser.open(session.address.trimmingCharacters(in:.whitespacesAndNewlines)); pickerIssue = "" }
+                catch { pickerIssue = error.localizedDescription }
+            }.buttonStyle(Solid())
+            if !pickerIssue.isEmpty { Text(pickerIssue).foregroundStyle(.orange) }
+            Text("Separate WebKit window. No shared browser login. Only the same website can open in this window. Don’t enter private data.")
+            Divider()
+            Label("Try it offline",systemImage:"rectangle.stack").bold()
+            Text("Leave the address blank and open the sample. Inspect lists page controls, including items below the fold.")
+            Button("Use sample request") {
+                session.draft = "Expand Catalog, then expand Filters. Choose West in Region. Then press Show stock."
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true).disabled(locked)
     }
 
     var desktop: some View {

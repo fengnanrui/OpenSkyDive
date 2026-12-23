@@ -8,8 +8,9 @@ func attr(_ node:AXUIElement,_ name:String)->AnyObject? {
     return val
 }
 let labPID = pid_t(CommandLine.arguments[2])!
+let web = CommandLine.arguments.last == "web"
 let pointer = CommandLine.arguments.last == "pointer"
-let cross = CommandLine.arguments.count == 4 && !pointer
+let cross = CommandLine.arguments.count == 4 && !pointer && !web
 guard let lab = NSRunningApplication(processIdentifier:labPID),
       pointer ? lab.executableURL?.path == FileManager.default.currentDirectoryPath + "/.build/pilot/CanvasTrial.app/Contents/MacOS/CanvasTrial" :
       cross ? lab.bundleIdentifier == "com.apple.Preview" :
@@ -53,6 +54,29 @@ press(wait(w,"AXRadioButton","Live Mac"))
 _ = wait(w,"AXStaticText","Apple Intelligence")
 _ = wait(w,"AXStaticText","Accessibility allowed")
 print("PASS packaged app launched, local planner and AX access")
+if web {
+    press(wait(w,"AXRadioButton","Web"))
+    press(wait(w,"AXButton","Open web window"))
+    press(wait(w,"AXButton","Use sample request"))
+    Thread.sleep(forTimeInterval:1.2)
+    press(wait(w,"AXButton","Inspect"))
+    let auto = wait(w,"AXCheckBox","Continue locally")
+    Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.5)
+    press(auto)
+    press(wait(w,"AXButton","Plan locally"))
+    for (operation,item) in [("choose","Region"),("press","Show stock")] {
+        let action = wait(w,"AXButton","Approve " + operation,seconds:100)
+        _ = wait(w,"AXStaticText","“"+item+"”")
+        if operation == "choose" { _ = wait(w,"AXStaticText","\"West\"") }
+        Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.4)
+        press(wait(w,"AXCheckBox","I checked"))
+        press(action)
+    }
+    let page = wait(root,"AXWindow","Tandem Web")
+    _ = wait(page,"AXStaticText","West stock: 42",seconds:10)
+    print("PASS packaged web workspace, local continuous mode and AX readback West stock: 42")
+    exit(0)
+}
 let picker = wait(w,"AXPopUpButton","Target app")
 press(picker)
 let chosen = wait(picker,"AXMenuItem",sourceName)

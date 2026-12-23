@@ -325,5 +325,19 @@ struct Tests {
         visual.image = VisualFrame(jpeg:sample,bounds:bounds,scope:.display)
         try check(rejects { _ = try click.validate(in:scene,image:visual.image) },"no full display pointer actions")
         try check(rejects { _ = try PlannerAPI.request(for:visual,provider:provider) },"no full-display network upload")
+        let box = Control(id:7,role:"Web details",label:"Catalog",value:"Closed",press:false,replace:false,expand:true)
+        let expand = Proposal(operation:.expand,target:7,summary:"Open")
+        let allow = try Runtime().review(expand,item:box,scene:scene,live:true)
+        try check(Policy.automatic(allow,web:true) && !Policy.automatic(allow,web:false),"web expansion restricted to web workspace")
+        let danger = Control(id:8,role:"Web details",label:"Delete",value:"Closed",press:false,replace:false,expand:true)
+        let deny = try Runtime().review(Proposal(operation:.expand,target:8,summary:"safe"),item:danger,scene:scene,live:true)
+        try check(!Policy.automatic(deny,web:true),"planner cannot override risky labels")
+        for op: Operation in [.replace,.append,.click,.press,.check,.choose,.drag,.dragAcross,.switchWindow,.openApp,.handoff] {
+            let r = Review(risk:.regular,proposal:Proposal(operation:op,summary:"safe"),item:box,scene:scene)
+            try check(!Policy.automatic(r,web:false) && !Policy.automatic(r,web:true),"never auto "+op.rawValue)
+        }
+        try check(rejects { _ = try Proposal(operation:.dragAcross,summary:"bad",points:[100,500,200,500]).validate(in:scene,image:windowImage) },
+                  "cross-window drag requires separate dual approval")
+        try check(WebDesk.site(URL(string:"http://example.com")) == nil && WebDesk.site(URL(string:"https://example.com")) == "https://example.com", "web workspace requires HTTPS")
     }
 }

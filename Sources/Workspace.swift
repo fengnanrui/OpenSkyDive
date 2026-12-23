@@ -21,6 +21,11 @@ struct Workspace: View {
                     Decision(session: session, review: review).id(review.id).padding(.horizontal, 26).padding(.bottom, 18)
                 } else if session.phase == .sharing, let scene = session.scene {
                     SharePreview(session: session, scene: scene, id: session.shareID, omitted: $omitted).id(session.shareID).padding(.horizontal, 26).padding(.bottom, 18)
+                } else if session.phase == .paused && session.live {
+                    VStack(alignment:.leading) {
+                        Text(session.question.isEmpty ? "Continue with a correction" : session.question)
+                        ReplyField(session:session,chat:Companion.shared.conversation)
+                    }.padding(22)
                 } else if !session.phase.active {
                     composer
                 } else {
@@ -36,9 +41,14 @@ struct Workspace: View {
             .onChange(of: voice.transcript) { _, words in session.draft = prefix + words }
             .onChange(of:session.activeTarget) { _,_ in omitted.removeAll() }
             .onChange(of:session.stage) { _,_ in omitted.removeAll() }
-            .onChange(of: session.phase) { _,phase in if !phase.active { omitted.removeAll() } }
+            .onChange(of: session.phase) { _,phase in
+                if !phase.active { omitted.removeAll() }
+                Companion.shared.update()
+            }
+            .onChange(of:session.answer) { _,_ in Companion.shared.update() }
             .onReceive(NotificationCenter.default.publisher(for:.tandemStopVoice)) { _ in voice.stop() }
-            .onDisappear { voice.stop(); session.stop() }
+            .onChange(of:session.live) { _,_ in Companion.shared.dismissReply() }
+            .onDisappear { voice.stop(); session.stop(); Companion.shared.dismissReply() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                 voice.stop()
                 session.stop()
@@ -61,6 +71,7 @@ struct Workspace: View {
                 Circle().fill(voice.listening ? Color.red : session.phase == .failed ? .orange : .sea).frame(width: 8, height: 8)
                 Text(voice.finishing ? "Transcribing" : voice.listening ? "Listening" : session.phase.rawValue).fontWeight(.semibold)
             }.padding(.horizontal, 12).padding(.vertical, 7).background(Color.wash, in: Capsule())
+            if session.automatic { Label("Auto",systemImage:"forward.fill").foregroundStyle(Color.sea) }
             if session.phase.active || session.steps > 0 {
                 Text("\(session.steps)/\(Session.limit) actions" + (session.live ? " · \(session.calls)/\(Session.callLimit) calls" : "")).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -75,7 +86,7 @@ struct Workspace: View {
             } else if !session.events.isEmpty {
                 Button("Clear history", systemImage: "trash") { session.clearLog() }.buttonStyle(.plain).foregroundStyle(.secondary)
             } else {
-                Label("Review every action", systemImage: "checkmark.shield").foregroundStyle(.secondary)
+                Label("You control approval", systemImage: "checkmark.shield").foregroundStyle(.secondary)
             }
         }.controlSize(.large).padding(.horizontal, 26).padding(.top, 22).padding(.bottom, 18)
     }
@@ -88,11 +99,13 @@ struct Workspace: View {
                 .frame(width: 58, height: 58).background(Color.wash, in: RoundedRectangle(cornerRadius: 18))
             Text(session.live ? "What should I do?" : "Try a practice run")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
-            Text(session.live ? "Choose an app and describe a goal. Review its window data before sharing it with your model." :
+            Text(session.live && session.webMode ? "Open a website or try the offline sample. Tell Tandem what to find or change." : session.live ? "Choose an app and describe a goal. Review its window data before sharing it with your model." :
                     "Pick a sample or write your own note. You’ll see each proposed change before it happens.")
                 .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             Spacer().frame(height: 8)
-            if session.live {
+            if session.live && session.webMode {
+                sample("line.3.horizontal.decrease","Expand Catalog, then expand Filters. Choose West in Region. Then press Show stock.")
+            } else if session.live {
                 sample("eye", "Describe the controls in this window.")
                 if session.destinations.isEmpty {
                     sample("photo", "Describe the layout and key visual elements in this window.")
@@ -193,7 +206,7 @@ struct Workspace: View {
                         .disabled(voice.listening || session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }.padding(15).panel(radius: 17).shadow(color: .black.opacity(0.04), radius: 8, y: 3)
-            Text(session.live ? (session.navigate && session.target == nil ? "Inspect previews the app list. Opening an app needs approval." : "Inspect reads the selected window locally first.") : "Demo uses simple commands. Nothing leaves this Mac.")
+            Text(session.live && session.webMode ? "Inspect previews page controls from the open web workspace." : session.live ? (session.navigate && session.target == nil ? "Inspect previews the app list. Opening an app needs approval." : "Inspect reads the selected window locally first.") : "Demo uses simple commands. Nothing leaves this Mac.")
                 .font(.callout).foregroundStyle(.secondary)
         }.padding(.horizontal, 26).padding(.bottom, 20)
     }

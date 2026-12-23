@@ -1,0 +1,73 @@
+import WebKit
+
+@main enum WebRun {
+    @MainActor static func main() async {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let s = Session()
+        s.live = true
+        s.webMode = true
+        s.provider.local = true
+        do {
+            try s.browser.open("")
+            try await Task.sleep(for:.seconds(1))
+            s.draft = "Expand Catalog, then expand Filters. Choose West in Region. Then press Show stock."
+            s.start()
+            var shared = false, approvals = 0
+            let deadline = Date().addingTimeInterval(120)
+            while s.phase.active && Date() < deadline {
+                if s.phase == .sharing && !shared {
+                    print("Start",s.scene?.controls.map { $0.label } ?? [])
+                    s.share(s.shareID,continuous:true)
+                    shared = true
+                } else if s.phase == .reviewing, let review = s.review {
+                    let p = review.proposal
+                    print("Review",s.steps,p)
+                    guard review.risk == .consequential,
+                          (s.steps == 2 && p.operation == .choose && p.text == "West") ||
+                          (s.steps == 3 && p.operation == .press && review.item.label == "Show stock")
+                    else { throw Problem("Unexpected proposal") }
+                    s.approve(review.id)
+                    guard s.phase == .reviewing else { throw Problem("Missing confirmation") }
+                    s.approve(review.id,confirmed:true)
+                    approvals += 1
+                } else if s.phase == .sharing { break }
+                try await Task.sleep(for:.milliseconds(140))
+            }
+            let result = try await s.browser.view.evaluateJavaScript("document.querySelector('output')?.textContent") as? String
+            guard result == "West stock: 42", approvals == 2, s.steps == 4,
+                  s.events.filter({ $0.title.hasPrefix("Auto ·") }).count == 2 else { throw Problem("Unverified web run") }
+            print("PASS local model, 2 automatic expansions, two gated actions, independent DOM",result!)
+            s.stop()
+            let scene = try await s.browser.observe()
+            guard let button = scene.controls.first(where:{ $0.label == "Show stock" }) else { throw Problem("Missing button") }
+            let plan = Proposal(operation:.press,target:button.id,summary:"test")
+            let check = try Runtime().review(plan,item:button,scene:scene,live:true)
+            _ = try await s.browser.view.evaluateJavaScript("const btn=document.querySelector('button');btn.replaceWith(btn.cloneNode(true));true")
+            do { try await s.browser.apply(check); throw Problem("Stale node accepted") }
+            catch let e as Problem where e.message.contains("changed") { print("PASS identical-looking DOM replacement rejected") }
+            let scope = s.browser.scope
+            let url = try await s.browser.view.evaluateJavaScript("history.replaceState(null,'','#changed');location.href") as? String
+            guard url?.hasSuffix("#changed") == true else { throw Problem("URL mutation did not occur") }
+            try await Task.sleep(for:.milliseconds(200))
+            _ = try await s.browser.observe()
+            guard scope != s.browser.scope else { throw Problem("Web permission survived an address change") }
+            print("PASS same-document URL change invalidates continuous scope")
+            // The offline sample only allows navigation to exactly about:blank.
+            // Load a second document at that same URL and prove it really replaced the first.
+            _ = try await s.browser.view.evaluateJavaScript("history.replaceState(null,'','about:blank');window.previousSample=true;true")
+            _ = try await s.browser.observe()
+            let updated = s.browser.scope
+            s.browser.view.loadHTMLString(WebDesk.sample,baseURL:nil)
+            try await Task.sleep(for:.seconds(1))
+            _ = try await s.browser.observe()
+            guard try await s.browser.view.evaluateJavaScript("!window.previousSample && location.href==='about:blank'") as? Bool == true
+                else { throw Problem("New document did not load") }
+            guard updated != s.browser.scope else { throw Problem("Web permission survived reload") }
+            print("PASS new document invalidates continuous scope")
+        } catch {
+            print("FAIL",error)
+            for e in s.events { print(e.title,e.detail) }
+            exit(1)
+        }
+    }
+}

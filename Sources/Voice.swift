@@ -35,7 +35,7 @@ final class Voice: ObservableObject {
         SFSpeechRecognizer.requestAuthorization { _ in Task { @MainActor in self.refresh() } }
     }
 
-    func start() {
+    func start(duplex: Bool = false) {
         guard !listening, mic, speech else { return }
         issue = ""
         transcript = ""
@@ -45,6 +45,12 @@ final class Voice: ObservableObject {
             return
         }
         activeRecognizer = recognizer
+        if duplex {
+            // Request system voice processing only for explicitly started talk sessions.
+            engine = AVAudioEngine()
+            do { try engine.inputNode.setVoiceProcessingEnabled(true) }
+            catch { issue = "Voice processing unavailable. Try Dictate with headphones."; return }
+        }
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else {

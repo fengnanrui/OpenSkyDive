@@ -23,20 +23,27 @@ struct Control: Codable, Equatable, Identifiable {
     var checked: Bool? = nil
     var openApp: Bool? = nil
     var switchWindow: Bool? = nil
+    var expand: Bool? = nil
+    var reveal: Bool? = nil
+    var options: [String]? = nil
     var limits: [Double]? = nil
     // Process-local proof of continuity. Never include it in a model request.
     var identity: UUID? = nil
     enum CodingKeys: CodingKey {
-        case id, role, label, value, press, replace, path, frame, focused, scroll, navigation, region, canFocus, checked, limits, openApp, switchWindow
+        case id, role, label, value, press, replace, path, frame, focused, scroll, navigation, region, canFocus, checked, limits, openApp, switchWindow, expand, reveal, options
     }
 
     var actions: [Operation] {
         var result = [Operation]()
+        if reveal == true { return [.reveal] }
+        if expand == true { result.append(.expand) }
+        if options != nil { result.append(.choose) }
         if openApp == true { result.append(.openApp) }
         if switchWindow == true { result.append(.switchWindow) }
         if press { result.append(.press) }
         if replace {
             result += [.replace, .append]
+            if role.hasPrefix("Web ") { return result }
             if focused == true { result += [.nextField, .previousField] }
             else if canFocus == true { result.append(.focus) }
         }
@@ -67,6 +74,7 @@ struct SceneState: Codable, Equatable {
 }
 
 enum Operation: String, Codable {
+    case reveal, expand, choose, dragAcross
     case openApp, switchWindow, click, drag, wheelDown, wheelUp
     case handoff, press, replace, append, focus, check, uncheck, setSlider
     case scrollDown, scrollUp, activate, nextField, previousField
@@ -74,6 +82,7 @@ enum Operation: String, Codable {
 
     var title: String {
         switch self {
+        case .dragAcross: return "Drag between windows"
         case .openApp: return "Open or activate"
         case .switchWindow: return "Switch window"
         case .wheelUp: return "Wheel up"
@@ -138,6 +147,10 @@ struct Proposal: Codable, Equatable {
                   let final = finalValue(for:item), final.utf8.count <= 4000,
                   !final.unicodeScalars.contains(where: { ($0.value < 32 && $0.value != 10 && $0.value != 9) || $0.value == 127 }) else {
                 throw Problem("Invalid text or combined value too long.")
+            }
+        case .choose:
+            guard let text, item.options?.filter({ $0 == text }).count == 1, text != item.value else {
+                throw Problem("Select a different, unambiguous option.")
             }
         case .setSlider:
             guard let text, text.utf8.count <= 32, let number = Double(text), number.isFinite,
@@ -240,6 +253,7 @@ enum PlannerAPI {
     {"operation":"replace","target":1,"text":"full new value","summary":"why"} for replace=true.
     Target is a numeric id in the latest scene. Replace overwrites everything. Use scrollDown or scrollUp only on scroll=true, activate on navigation=true,
     append with text containing only the suffix for replace=true. Use focus on canFocus=true.
+    Use reveal to scroll to reveal=true, expand for expand=true. Use choose with exact text from options.
     Use check on checked=false, uncheck on checked=true. Use setSlider with text as a numeric string in limits [min,max].
     Use nextField (Tab) or previousField (Shift-Tab) only on a focused writable field. Include plan (brief steps towards the goal) on the first action,
     and expect (a visible result to check) on actions. Reconcile progress against history and the latest observation.
