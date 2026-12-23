@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Thread
 import secrets
 import sys
+import time
 
 account = secrets.token_urlsafe(24)
 approved = False
@@ -50,6 +51,9 @@ class Demo(BaseHTTPRequestHandler):
         elif self.path == '/return' and approved:
             approved = False
             self.redirect(home+'/',login=True)
+        elif self.path == '/slow' and self.headers.get('Cookie','') == 'demo='+account:
+            time.sleep(3.2)
+            self.html('<h2>Updated report</h2>')
         elif self.headers.get('Cookie','') == 'demo='+account:
             self.html(f"""<h2>Welcome Demo</h2><iframe width=600 height=290 src="{embed}/panel"></iframe>
               <output>Not ready</output><script>
@@ -68,5 +72,4 @@ embed = 'http://localhost:%d'%reports.server_port
 for server in servers:
     Thread(target=server.serve_forever,daemon=True).start()
 Path(sys.argv[1]).write_text('\n'.join((home,auth,embed)))
-import time
 while True: time.sleep(300)

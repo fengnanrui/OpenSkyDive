@@ -4,6 +4,8 @@ struct Decision: View {
     @ObservedObject var session: Session
     let review: Review
     @State private var confirmed = false
+    @State private var locating = false
+    @State private var locationIssue = false
     @State private var editing = false
     @State private var editingEnd = false
     @State private var armed = false
@@ -14,11 +16,28 @@ struct Decision: View {
                 Label(review.risk == .consequential ? "Confirm consequential action" : "Approve one action?", systemImage: "hand.raised.fill").font(.headline)
                     .foregroundStyle(review.risk == .consequential ? Color.orange : Color.sea)
                 Spacer()
+                if session.live && session.webMode && review.item.reveal != true {
+                    Button("Show on page",systemImage:"scope") {
+                        locating = true
+                        locationIssue = false
+                        Task { @MainActor in
+                            defer { locating = false }
+                            do {
+                                let rect = try await session.browser.outline(review)
+                                guard session.review?.id == review.id else { return }
+                                session.browser.view?.window?.orderFront(nil)
+                                Highlight.shared.show(rect)
+                            } catch { locationIssue = true }
+                        }
+                    }.disabled(locating)
+                    .help("Check and outline the target for two seconds without clicking")
+                }
                 if let frame = review.item.frame {
                     Button("Highlight",systemImage:"scope") { Highlight.shared.show(frame) }
                         .help("Outline the last observed position for two seconds")
                 }
             }
+            if locationIssue { Text("Couldn’t locate the current control. Inspect the page again.").foregroundStyle(.orange) }
             if let pair = session.dropPair, let a = pair.source.image, let b = pair.destination.image, let points = review.proposal.points {
                 HStack {
                     ForEach([false,true],id:\.self) { end in
@@ -191,7 +210,12 @@ struct SharePreview: View {
                 Toggle("Continue locally · read updated controls here, auto-scroll, focus or expand. Review writes and clicks.",isOn:$continuous)
                     .fixedSize(horizontal:false,vertical:true).disabled(!armed)
             }
-            if !continuous { vision }
+            if continuous {
+                Picker("Auto pace",selection:$session.pace) {
+                    ForEach(ActionPace.allCases,id:\.self) { pace in Text(pace.rawValue).tag(pace) }
+                }.pickerStyle(.segmented)
+                 .help("Changes the delay before low-risk actions. Approvals stay manual.")
+            } else { vision }
             if let error = session.visionError { Text(error).foregroundStyle(.orange) }
             Text(session.provider.destination).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
             Text("Uncheck controls to exclude them. The planner also receives your request, plan, prior action summaries and any OCR text shown.").fixedSize(horizontal: false, vertical: true)

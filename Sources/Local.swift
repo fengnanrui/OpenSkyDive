@@ -34,6 +34,47 @@ private struct GestureDecision {
 }
 
 enum LocalModel {
+    /// Prefer literal press targets in the user's order on crowded pages.
+    /// Count presses, not scrolling or a prior model's description of a click.
+    static func requestedPress(_ input:PlannerAPI.Input) -> Int? {
+        guard input.scene.app == "Tandem Web", input.history.first?.operation != .unverified,
+              !input.request.contains("User update (overrides earlier instructions)") else { return nil }
+        let request = input.request
+        let buttons = input.scene.controls.filter { $0.press && !$0.label.isEmpty }
+        var candidates = [(position:Int,length:Int,id:Int)]()
+        for button in buttons {
+            let label = button.label
+            let pattern = #"(?i)(?:\b(?:press|click)\s+(?:the\s+)?|点击\s*|按下\s*)["“‘']?"# +
+                NSRegularExpression.escapedPattern(for:label) + #"(?=$|[\s.,!?"'，。！？”’])"#
+            guard let expression = try? NSRegularExpression(pattern:pattern) else { continue }
+            let occurrences = expression.matches(in:request,range:NSRange(request.startIndex...,in:request)).filter { match in
+                guard let range = Range(match.range,in:request) else { return false }
+                let prefix = request[..<range.lowerBound].suffix(100)
+                let negation = #"(?i)(?:\b(?:not|never|without|avoid|don['’]t|cannot|mustn['’]t)\b|不|勿|别|禁止|无需)[^.,;!?。！？，；\n]*$"#
+                return prefix.range(of:negation,options:.regularExpression) == nil
+            }
+            let done = input.history.filter { $0.operation == .press && $0.label.contains("“" + label + "”") }.count
+            guard occurrences.indices.contains(done) else { continue }
+            candidates.append((occurrences[done].range.location,label.count,button.id))
+        }
+        guard let first = candidates.sorted(by:{ $0.position == $1.position ? $0.length > $1.length : $0.position < $1.position }).first,
+              candidates.filter({$0.position==first.position && $0.length==first.length}).count==1 else { return nil }
+        return first.id
+    }
+
+    static func hasRequestedOption(_ c:Control, request:String) -> Bool {
+        guard let options = c.options, !c.value.isEmpty else { return false }
+        let mentioned = options.filter { !$0.isEmpty && request.localizedCaseInsensitiveContains($0) }
+        return mentioned == [c.value]
+    }
+
+    /// Only use a compact response on repeated, explicitly requested web
+    /// navigation. A write, a press, or a final answer needs the full schema.
+    static func compactNavigation(_ actions:[Operation], previous:Operation?, explicitlyRequested:Bool) -> Bool {
+        explicitlyRequested && (previous == .expand || previous == .reveal) &&
+        !actions.isEmpty && actions.allSatisfy { $0 == .expand || $0 == .reveal }
+    }
+
     static var available: Bool {
         if #available(macOS 26, *) { return SystemLanguageModel.default.isAvailable }
         return false
@@ -150,8 +191,13 @@ enum LocalModel {
         Never repeat ineffective actions or enter secrets. If blocked, explain why.
         """)
         var choices: [String:(Operation,Int?)] = [:]
+        let pressTarget = requestedPress(input)
         let rows = (choosingWindow ? namedWindows : input.scene.controls).map { c in
-            let actions = c.actions.map { op in
+            let actions = c.actions.filter { action in
+                if action == .choose && hasRequestedOption(c,request:input.request) { return false }
+                guard let pressTarget, action == .press || action == .reveal else { return true }
+                return c.id == pressTarget
+            }.map { op in
                 let name = "\(op.rawValue)_\(c.id)" + (web ? "_" + String(c.label.prefix(28)) : "")
                 choices[name] = (op,c.id)
                 return name
@@ -200,13 +246,32 @@ enum LocalModel {
             }
             // Generate only valid (operation, ID) pairs from the actual, visible input.
             let explicitWebAction = web && input.request.range(of:"(?i)(expand|select|choose|press|click|reveal|展开|选择|点击)",options:.regularExpression) != nil && input.scene.controls.contains { c in
-                !c.actions.isEmpty && (input.request.localizedCaseInsensitiveContains(c.label) ||
+                !c.actions.isEmpty && !hasRequestedOption(c,request:input.request) && (input.request.localizedCaseInsensitiveContains(c.label) ||
                     (c.expand == true && input.request.range(of:"(?i)(expand (all|every)|展开所有|全部展开)",options:.regularExpression) != nil)) &&
                 !input.history.contains(where:{ $0.label.contains("“" + c.label + "”") })
             }
-            let endings: [Operation] = choosingApp || choosingWindow || explicitWebAction ? [.needsInput,.blocked] : [.completed,.blocked,.needsInput,.unverified,.failed]
+            let compact = web && compactNavigation(choices.values.map { $0.0 }, previous:input.history.last?.operation,
+                                                    explicitlyRequested:explicitWebAction)
+            let endings: [Operation] = choosingApp || choosingWindow || explicitWebAction || pressTarget != nil ? [.needsInput,.blocked] : [.completed,.blocked,.needsInput,.unverified,.failed]
             for op in endings {
                 choices[op.rawValue] = (op,nil)
+            }
+            if compact {
+                // The constrained decision still comes from the on-device model.
+                // Present the actual selected label instead of a generated progress count.
+                let navigation = try GenerationSchema(root:DynamicGenerationSchema(name:"Navigation",properties:[
+                    .init(name:"action",description:"Next requested navigation action, blocked, or needsInput.",
+                          schema:.init(name:"Action",anyOf:choices.keys.sorted()))
+                ]),dependencies:[])
+                let decision = try await session.respond(to:prompt,schema:navigation,
+                    options:GenerationOptions(samplingMode:.greedy,maximumResponseTokens:128)).content
+                let action = try decision.value(String.self,forProperty:"action")
+                guard let (op,id) = choices[action] else { throw Problem("Unexpected navigation decision.") }
+                guard let id, let item = input.scene.controls.first(where:{ $0.id==id }) else {
+                    guard op == .blocked || op == .needsInput else { throw Problem("Missing navigation target.") }
+                    return Proposal(operation:op,summary:"Check the page and clarify the next navigation step.")
+                }
+                return Proposal(operation:op,target:id,summary:"Proposed \(op.title.lowercased()) · \(item.label)")
             }
             let schema = try GenerationSchema(root:DynamicGenerationSchema(name:"Decision",properties:[
                 .init(name:"action",description:"Choose one allowed action or a final outcome.",
@@ -220,9 +285,12 @@ enum LocalModel {
                 options:GenerationOptions(samplingMode:.greedy,maximumResponseTokens:500)).content
             let action = try content.value(String.self,forProperty:"action")
             guard let (op,id) = choices[action] else { throw Problem("Unexpected model decision.") }
+            let plan = try content.value(String.self,forProperty:"plan")
+            let expected = try content.value(String.self,forProperty:"expect")
             return try Proposal(operation:op,target:id,text:op.writesText || op == .setSlider || op == .choose ? content.value(String.self,forProperty:"replacement") : nil,
-                summary:content.value(String.self,forProperty:"summary"),plan:content.value(String.self,forProperty:"plan"),
-                expect:content.value(String.self,forProperty:"expect"))
+                summary:content.value(String.self,forProperty:"summary"),
+                plan:plan.isEmpty || plan.utf8.count>800 ? nil : plan,
+                expect:expected.isEmpty || expected.utf8.count>400 ? nil : expected)
         } catch {
             throw Problem("On-device planning was interrupted or exceeded model capacity. Try a shorter request or a simpler window.")
         }

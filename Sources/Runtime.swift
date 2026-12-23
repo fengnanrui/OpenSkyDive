@@ -37,7 +37,7 @@ struct Runtime {
         let uncertainWrite: Bool
     }
 
-    mutating func reconcile(_ scene: SceneState, request: String, observed: Target? = nil) -> Outcome? {
+    mutating func reconcile(_ scene: SceneState, request: String, observed: Target? = nil, rebuiltSelection: Bool = false) -> Outcome? {
         guard let last = pending else { return nil }
         let verified: Bool
         if last.proposal.operation == .openApp {
@@ -46,7 +46,9 @@ struct Runtime {
             verified = ResultCheck.verified(last, after:scene)
         }
         activatedApp = nil
-        let result = verified ? "\(last.proposal.operation.title) verified by readback" :
+        let changedSelect = rebuiltSelection && last.proposal.operation == .choose && last.item.role == "Web select"
+        let result = changedSelect ? "Expected option visible on a rebuilt control · review again" :
+            verified ? "\(last.proposal.operation.title) verified by readback" :
             (scene == last.scene ? "No visible change" : "View changed · effect unverified")
         history.append(Turn(operation:last.proposal.operation,label:last.label,result:result))
         pending = nil
@@ -54,7 +56,7 @@ struct Runtime {
         return Outcome(message:result, verified:verified,
                        goalReached:verified && ResultCheck.matchesGoal(request,last),
                        transferWritten:verified && op.writesText && last.proposal.text == transfer,
-                       uncertainWrite:!verified && (op.writesText || [.choose,.check,.uncheck,.setSlider].contains(op)))
+                       uncertainWrite:!verified && !changedSelect && (op.writesText || [.choose,.check,.uncheck,.setSlider].contains(op)))
     }
 
     func review(_ proposal: Proposal, item: Control, scene: SceneState, live: Bool) throws -> Review {

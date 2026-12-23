@@ -1,6 +1,40 @@
 import WebKit
 
 @main enum WebRun {
+    @MainActor static func checkSelection(_ desk:WebDesk) async throws {
+        for variant in ["matching","anonymous","renamed","ambiguous","different options"] {
+            let id = variant=="anonymous" ? "" : "id=region"
+            desk.view.loadHTMLString("""
+                <label>Region<select \(id) aria-labelledby="label">
+                <option>West</option><option>East</option></select></label>
+                <script>
+                const original=document.querySelector('select')
+                original.onchange = () => {
+                    const next=original.cloneNode(true);
+                    next.value=original.value;
+                    if (\(variant=="renamed"))next.id="unrelated";
+                    if (\(variant=="different options"))next.options[0].value="other";
+                    original.replaceWith(next);
+                    if (\(variant=="ambiguous")) document.body.appendChild(next.parentElement.cloneNode(true));
+                }
+                </script>
+                """,baseURL:nil)
+            try await Task.sleep(for:.milliseconds(400))
+            let before = try await desk.observe()
+            guard let item = before.controls.first(where:{$0.role=="Web select"}) else { throw Problem("Missing selector") }
+            let proposal = Proposal(operation:.choose,target:item.id,text:"East",summary:"Choose East")
+            let review = try Runtime().review(proposal,item:item,scene:before,live:true)
+            try await desk.apply(review)
+            let after = try await desk.observe()
+            let observed = desk.hasRebuiltSelection(review,in:after)
+            guard !ResultCheck.verified(review,after:after), observed == (variant=="matching"),
+                  !desk.hasRebuiltSelection(review,in:after) else { throw Problem("Bad selection evidence: "+variant) }
+            do { try await desk.apply(review); throw Problem("Reused approval") }
+            catch let e as Problem where e.message.contains("Expired") {}
+            print("PASS rebuilt select",variant,"proof",observed,"no approval reuse")
+        }
+    }
+
     @MainActor static func main() async {
         NSApplication.shared.setActivationPolicy(.accessory)
         let s = Session()
@@ -92,6 +126,7 @@ import WebKit
                   else { throw Problem("Resume lost progress or replayed an action") }
             print("PASS 45s timeout, resume preserved progress, fresh preview, no action replay")
             s.stop()
+            try await checkSelection(s.browser)
         } catch {
             print("FAIL",error)
             for e in s.events { print(e.title,e.detail) }

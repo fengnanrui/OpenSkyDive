@@ -74,6 +74,7 @@ final class Companion {
         let area = screen.visibleFrame
         let panel = ReplyPanel(contentRect:NSRect(x:area.maxX-386,y:area.minY+18,width:368,height:194),
                             styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.onEntrySwitch = { [weak self] in self?.switchEntry() }
         panel.level = .floating
         panel.becomesKeyOnlyIfNeeded = false
         panel.isMovableByWindowBackground = true
@@ -84,6 +85,25 @@ final class Companion {
         panel.contentView = NSHostingView(rootView:MiniControls(session:session,chat:conversation,voice:conversation.voice,desk:session.browser))
         panel.orderFrontRegardless()
         status = panel
+    }
+
+    private func switchEntry() {
+        guard let session, session.live, !session.browser.manual, let panel = status, panel.isVisible else { return }
+        if conversation.audio != nil || conversation.voice.listening {
+            conversation.disconnect()
+            conversation.voice.stop()
+            conversation.silence()
+            if session.phase.active { session.pause() }
+            NotificationCenter.default.post(name:.tandemFocusReply,object:nil)
+        } else if #available(macOS 26,*), session.provider.local {
+            panel.makeFirstResponder(nil)
+            Task { [weak self,weak panel] in
+                guard let self, self.status === panel, panel?.isVisible == true else { return }
+                await self.conversation.connect(session)
+            }
+        } else {
+            conversation.talk(session)
+        }
     }
 
     func dismissReply() {
@@ -98,6 +118,28 @@ final class Companion {
 
 private final class ReplyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    var onEntrySwitch: (() -> Void)?
+    private var firstEscape: TimeInterval?
+
+    // Only events addressed to this panel. No global keyboard monitor.
+    override func sendEvent(_ event:NSEvent) {
+        if event.type == .keyDown && !event.isARepeat {
+            let modifiers = event.modifierFlags.intersection([.command,.option,.control,.shift])
+            if modifiers.isEmpty && event.keyCode == UInt16(kVK_Escape) {
+                if let firstEscape, (0...1).contains(event.timestamp-firstEscape) {
+                    self.firstEscape = nil
+                    Companion.shared.invoke(2)
+                } else { firstEscape = event.timestamp }
+                return
+            }
+            firstEscape = nil
+            if modifiers == [.command], event.keyCode == UInt16(kVK_ANSI_D) {
+                onEntrySwitch?()
+                return
+            }
+        }
+        super.sendEvent(event)
+    }
 }
 
 @MainActor final class Conversation: ObservableObject {
@@ -173,12 +215,19 @@ private final class ReplyPanel: NSPanel {
     func progress(_ session:Session) {
         guard ready, let audio, !hearing, reply.isEmpty else { return }
         let cue:String
+        let zh = voice.locale.language.languageCode?.identifier == "zh"
         switch session.phase {
-        case .reviewing: cue = "Review in Tandem. " + session.caption
-        case .sharing: cue = "Check what I can see in Tandem."
-        case .paused: cue = session.question.isEmpty ? "Paused." : session.question
+        case .reviewing:
+            if let review = session.review, review.proposal.operation == .choose,
+               let choice = review.proposal.text, choice.count <= 48 {
+                cue = zh ? "准备在\(review.item.label)中选择\(choice)，请在窗口中确认。"
+                         : "Ready to select \(choice) in \(review.item.label). Please confirm in Tandem."
+            } else { cue = (zh ? "请核对下一步。" : "Review in Tandem. ") + session.caption }
+        case .sharing: cue = zh ? "请确认我可以查看的内容。" : "Check what I can see in Tandem."
+        case .paused: cue = session.question.isEmpty ? (zh ? "已暂停。" : "Paused.") : session.question
         case .planning where session.automatic && session.steps % 5 == 0:
-            cue = session.steps == 0 ? "Working locally." : "Completed \(session.steps) steps."
+            if zh { cue = session.steps == 0 ? "正在本机处理。" : "已完成\(session.steps)步。" }
+            else { cue = session.steps == 0 ? "Working locally." : "Completed \(session.steps) steps." }
         default: return
         }
         if previousCue != cue { previousCue = cue; audio.speak(cue) }
@@ -342,7 +391,8 @@ private struct MiniControls: View {
                     } label: {
                         Image(systemName:session.phase == .paused ? "play.fill" : "pause.fill")
                     }.accessibilityLabel(session.phase == .paused ? "Resume" : "Pause")
-                    Button("Stop",role:.destructive) { session.stop() }
+                    Button("Stop",role:.destructive) { Companion.shared.invoke(2) }
+                        .help("Stop task and microphone · double Esc in the reply panel")
                 } else { Button("Close") { Companion.shared.dismissReply() } }
             }
             Text(shown).lineLimit(2).frame(maxWidth:.infinity,minHeight:35,alignment:.leading)
@@ -368,6 +418,7 @@ private struct MiniControls: View {
                         Label(chat.audio == nil ? "Live Talk" : "End Live Talk",systemImage:"waveform")
                             .foregroundStyle(chat.audio == nil ? Color.sea : .red)
                     }.disabled(voice.listening)
+                        .help("Switch between voice and typing with ⌘D in this panel")
                     Text(chat.audio == nil ? "Mic + read aloud · auto-replan" : (chat.ready ? "Listening · up to 10 min" : "Starting audio…"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -380,7 +431,7 @@ private struct MiniControls: View {
                 ReplyField(session:session,chat:chat).disabled(desk.manual)
             }
             Text(!chat.issue.isEmpty ? chat.issue : !voice.issue.isEmpty ? voice.issue :
-                 (voice.listening ? "Listening locally · click mic to finish" : "Replies replan · approvals stay in Tandem"))
+                 (voice.listening ? "Listening locally · click mic to finish" : "⌘D voice / type · Esc twice to stop · Review in Tandem"))
                 .foregroundStyle(.secondary).font(.caption).lineLimit(1)
         }.padding(13).frame(width:368,height:194).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
             .onChange(of:voice.transcript) { _,words in chat.receive(words,session:session) }

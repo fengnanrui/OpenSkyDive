@@ -57,6 +57,7 @@ print("PASS packaged app launched, local planner and AX access")
 if web {
     press(wait(w,"AXRadioButton","Web"))
     press(wait(w,"AXCheckBox","Extended"))
+    press(wait(w,"AXRadioButton","75 min"))
     press(wait(w,"AXButton","Open web window"))
     press(wait(w,"AXButton","Use sample request"))
     Thread.sleep(forTimeInterval:1.2)
@@ -67,12 +68,17 @@ if web {
     let auto = wait(w,"AXCheckBox","Continue locally")
     Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.5)
     press(auto)
+    press(wait(w,"AXRadioButton","Deliberate"))
     press(wait(w,"AXButton","Plan locally"))
     for (operation,item) in [("choose","Region"),("press","Show stock")] {
         let action = wait(w,"AXButton","Approve " + operation,seconds:100)
         _ = wait(w,"AXStaticText","“"+item+"”")
         if operation == "choose" { _ = wait(w,"AXStaticText","\"West\"") }
         Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.4)
+        press(wait(w,"AXButton","Show on page"))
+        guard find(w,"AXStaticText","Couldn’t locate") == nil,
+              find(w,"AXButton","Approve " + operation) != nil else { print("FAIL web outline"); exit(10) }
+        print("PASS Show on page retained approval",item)
         press(wait(w,"AXCheckBox","I checked"))
         press(action)
     }

@@ -71,9 +71,14 @@ struct Tests {
     @MainActor
     static func main() async throws {
         let demo = Session(delay: 2_000_000)
+        demo.extended = true
+        demo.extendedMinutes = 75
         demo.draft = "Write a note titled Road trip: Pack a camera."
         demo.start()
         try await wait(demo, .reviewing)
+        try check(demo.minutes==5 && !demo.longRun && demo.maxSteps==10, "demo never inherits local extended budget")
+        try check(ActionPace.fast.delay < ActionPace.balanced.delay && ActionPace.balanced.delay < ActionPace.deliberate.delay,
+                  "auto pacing changes only the pre-action delay")
         try check(demo.note == Note() && demo.review?.proposal.text == "Road trip", "approval required before first edit")
         demo.pause()
         demo.approve(demo.review?.id ?? UUID())
@@ -329,6 +334,38 @@ struct Tests {
         let expand = Proposal(operation:.expand,target:7,summary:"Open")
         let allow = try Runtime().review(expand,item:box,scene:scene,live:true)
         try check(Policy.automatic(allow,web:true) && !Policy.automatic(allow,web:false),"web expansion restricted to web workspace")
+        let menu = Control(id:8,role:"Web button",label:"Show menu",value:"",press:true,replace:false)
+        let files = Control(id:9,role:"Web link",label:"Files",value:"/files",press:true,replace:false)
+        let bins = Control(id:10,role:"Web link",label:"Files (archived)",value:"/old",press:true,replace:false)
+        func literal(_ request:String, _ history:[Turn]=[], _ controls:[Control]?=nil) -> Int? {
+            LocalModel.requestedPress(.init(request:request,scene:SceneState(app:"Tandem Web",window:"Web",
+                controls:controls ?? [menu,files,bins],truncated:false),history:history))
+        }
+        let ordered = "Press Show menu. Click the Files link. Press Show menu again."
+        let firstClick = Turn(operation:.press,label:"Press “Show menu” · #8",result:"Dispatched")
+        let secondClick = Turn(operation:.press,label:"Press “Files” · #9",result:"Dispatched")
+        try check(literal(ordered)==8 && literal(ordered,[firstClick])==9 && literal(ordered,[firstClick,secondClick])==8,
+                  "literal controls follow the request order, including repeated menus")
+        try check(literal("Press Files (archived).")==10 && literal("点击 Files。")==9,
+                  "escaped labels, longest match and multilingual button instructions")
+        try check(literal("Don't press Files. Press Show menu.")==8 && literal("Do not click Files.")==nil,
+                  "negative instructions do not force a target")
+        try check(literal("Press Files.",[],[files,files])==nil && literal("Click Files.\nUser update (overrides earlier instructions): wait")==nil,
+                  "ambiguous or superseded click does not constrain a new decision")
+        let sort = Control(id:11,role:"Web select",label:"Sort",value:"Newest",press:false,replace:false,options:["Newest","Oldest"])
+        try check(LocalModel.hasRequestedOption(sort,request:"Choose Newest in Sort") &&
+                    !LocalModel.hasRequestedOption(sort,request:"Choose Oldest instead of Newest"),
+                  "skip an already selected option while retaining corrections")
+        try check(LocalModel.compactNavigation([.expand,.reveal],previous:.expand,explicitlyRequested:true) &&
+                    !LocalModel.compactNavigation([.expand],previous:nil,explicitlyRequested:true) &&
+                    !LocalModel.compactNavigation([],previous:.expand,explicitlyRequested:true),
+                  "compact output only during repeated requested navigation")
+        try check([Operation.press,.append,.choose,.replace,.check,.click,.drag].allSatisfy {
+            !LocalModel.compactNavigation([.expand,$0],previous:.reveal,explicitlyRequested:true)
+        }, "compact output cannot cover consequential operations")
+        try check(rejects { _ = try Proposal(operation:.completed,summary:" ").validate(in:scene) }
+            && rejects { _ = try Proposal(operation:.press,target:1,summary:"",plan:"pending").validate(in:scene) },
+            "invalid terminal and action summaries are still refused")
         var extended = Runtime(extended:true)
         for n in 1...100 {
             let current = n == 1 ? scene : SceneState(app:scene.app,window:"Step \(n)",controls:[box],truncated:false)

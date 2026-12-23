@@ -7,10 +7,16 @@ mkdir -p .build/v3
 case "${1:-web}" in
 web) name=WebRun;;
 long) name=LongRun;;
+hour) name=HourRun;;
 portal) name=PortalRun;;
 site) name=SiteRun;;
-talk|duplex)
-    if [[ $1 == duplex ]]; then
+talk|duplex|duplex-zh)
+    if [[ $1 == duplex-zh ]]; then
+        mkdir -p .build/v5/zh
+        say -o .build/v5/zh/correction.aiff -v Tingting -r 160 "把地区改成东部，不要选西部。"
+        say -o .build/v5/zh/stop.aiff -v Tingting -r 150 "停止。"
+        name=DuplexRun
+    elif [[ $1 == duplex ]]; then
         mkdir -p .build/v4
         say -o .build/v4/correction.aiff -v Samantha -r 140 "Choose east instead of west."
         say -o .build/v4/stop.aiff -v Samantha -r 140 "Stop."
@@ -24,6 +30,7 @@ talk|duplex)
         if [[ $f != Sources/App.swift ]]; then files+=("$f"); fi
     done
     swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" "${files[@]}" "Tests/$name.swift" -o ".build/v3/$name"
+    if [[ $1 == duplex-zh ]]; then exec ".build/v3/$name" zh; fi
     exec ".build/v3/$name";;
 drop|cross) name=DropRun;;
 *) exit 2;;

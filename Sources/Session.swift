@@ -15,6 +15,18 @@ enum Phase: String {
     }
 }
 
+enum ActionPace: String, CaseIterable {
+    case deliberate = "Deliberate", balanced = "Balanced", fast = "Fast"
+
+    var delay: Duration {
+        switch self {
+        case .deliberate: return .milliseconds(1400)
+        case .balanced: return .milliseconds(650)
+        case .fast: return .milliseconds(300)
+        }
+    }
+}
+
 struct Event: Identifiable {
     let id = UUID()
     let time = Date()
@@ -43,7 +55,10 @@ final class Session: ObservableObject {
     @Published var live = false
     @Published var provider = Provider()
     @Published var target: Target?
+    @Published var pace = ActionPace.balanced
     @Published var extended = false
+    @Published var extendedMinutes = 60
+    @Published private(set) var minutes = 5
     @Published private(set) var longRun = false
     var maxSteps: Int { longRun ? Runtime.extendedActions : Self.limit }
     var maxCalls: Int { longRun ? Runtime.extendedCalls : Self.callLimit }
@@ -171,6 +186,7 @@ final class Session: ObservableObject {
         run = UUID()
         request = command
         longRun = live && provider.local && extended
+        minutes = longRun ? (extendedMinutes == 75 ? 75 : 60) : 5
         runtime = Runtime(extended:longRun)
         started = Date()
         do {
@@ -201,10 +217,12 @@ final class Session: ObservableObject {
                 practice = try PracticePlanner(request: command, initial: note)
             }
             log("person.fill", "You", command)
-            let seconds = longRun ? 3600 : 300
-            if longRun { log("clock","Extended · 60 minutes", "100 actions · 120 local calls. Pause or stop at any time.") }
+            if longRun { log("clock","Extended · \(minutes) minutes", "\(maxSteps) actions · \(maxCalls) local calls. Pause or stop at any time.") }
+            let deadline = ContinuousClock.now.advanced(by:.seconds(minutes * 60))
+            let current = run
             timer = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                do { try await ContinuousClock().sleep(until:deadline) } catch { return }
+                guard self?.run == current, !Task.isCancelled else { return }
                 self?.expire()
             }
             draft = ""
@@ -552,7 +570,8 @@ final class Session: ObservableObject {
                         snapshot = note.scene
                     }
                     try Task.checkCancellation()
-                    if let result = runtime.reconcile(snapshot,request:request,observed:selected) {
+                    let rebuilt = webRun && browser.hasRebuiltSelection(runtime.pending,in:snapshot)
+                    if let result = runtime.reconcile(snapshot,request:request,observed:selected,rebuiltSelection:rebuilt) {
                         log(result.verified ? "checkmark.circle" : "eye",result.message)
                         if automatic && !result.verified {
                             automatic = false
@@ -632,7 +651,7 @@ final class Session: ObservableObject {
                 let decision = try runtime.review(proposal,item:item,scene:snapshot,live:practice == nil)
                 if automatic && Policy.automatic(decision,web:webRun) {
                     log("forward","Auto · " + decision.label,proposal.summary)
-                    try await Task.sleep(for:.milliseconds(650))
+                    try await Task.sleep(for:pace.delay)
                     try Task.checkCancellation()
                     if !webRun && [CGEventType.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel,.mouseMoved].contains(where:{
                         CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0) < 0.6

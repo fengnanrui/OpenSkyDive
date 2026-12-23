@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import Carbon.HIToolbox
 @main enum CompanionTest {
     @MainActor static func hotKey(_ index: UInt32) throws {
@@ -48,5 +49,33 @@ import Carbon.HIToolbox
         Companion.shared.update()
         precondition(!Companion.shared.showing && session.phase == .stopped)
         print("PASS Carbon registration and application event delivery, AppKit floating panel lifecycle")
+        if #available(macOS 26,*) {
+            session.provider.local = true
+            session.draft = "test again"
+            session.start()
+            Companion.shared.invoke(3)
+            try await Task.sleep(for:.milliseconds(400))
+            guard let panel = NSApp.windows.first(where:{ $0 is NSPanel && $0.isVisible && $0.styleMask.contains(.nonactivatingPanel) }) else {
+                throw Problem("Reply panel missing")
+            }
+            let chat = Companion.shared.conversation
+            chat.voice.locale = Locale(identifier:"en_US")
+            let file = try AVAudioFile(forReading:URL(fileURLWithPath:".build/check/speech.aiff"))
+            await chat.connect(session,offline:file.processingFormat)
+            guard chat.ready else { throw Problem("Offline audio did not start") }
+            func key(_ code:Int,_ modifiers:NSEvent.ModifierFlags,_ time:Double) {
+                panel.sendEvent(NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:modifiers,timestamp:time,
+                    windowNumber:panel.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",
+                    isARepeat:false,keyCode:UInt16(code))!)
+            }
+            key(kVK_ANSI_D,.command,1)
+            guard chat.audio == nil, session.phase == .paused else { throw Problem("Typing did not take over") }
+            key(kVK_Escape,[],2)
+            key(kVK_Escape,[],4)
+            guard session.phase == .paused else { throw Problem("Unrelated Escape pressed") }
+            key(kVK_Escape,[],4.4)
+            guard session.phase == .stopped && !Companion.shared.showing else { throw Problem("Double Escape failed") }
+            print("PASS reply panel Command-D from synthetic Live Talk to typing, local double Escape stop")
+        }
     }
 }

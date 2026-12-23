@@ -34,6 +34,7 @@ struct PageBusy: Error {}
         observed = nil
         identities.removeAll()
         fingerprints.removeAll()
+        rebuiltCandidate = nil
         page = ""
         parentURL = nil
         observedFrame = nil
@@ -220,9 +221,27 @@ struct PageBusy: Error {}
 
     private struct Row: Decodable {
         let id: Int, role: String, label: String, value: String
-        let checked: Bool?, options: [String]?, expand: Bool?, reveal: Bool
+        let checked: Bool?, options: [String]?, expand: Bool?, reveal: Bool, selectKey: String?
     }
     private var fingerprints = [Int:String]()
+    private var rebuiltCandidate: (id:UUID,key:String)?
+    private func selectKey(_ id:Int) -> String? {
+        guard let raw = fingerprints[id] else { return nil }
+        return try? JSONDecoder().decode(Row.self,from:Data(raw.utf8)).selectKey
+    }
+
+    /// A matching replacement can explain the visible selection. Never transfer
+    /// node identity or approval, and never let this restore continuous access.
+    func hasRebuiltSelection(_ pending:Review?, in scene:SceneState) -> Bool {
+        defer { rebuiltCandidate = nil }
+        guard let candidate = rebuiltCandidate, let pending, pending.id == candidate.id,
+              !scene.truncated, !pending.scene.truncated, pending.proposal.operation == .choose,
+              pending.item.role == "Web select", !scene.controls.contains(where:{ $0.id == pending.item.id }) else { return false }
+        let matches = scene.controls.filter { $0.role == pending.item.role && $0.label == pending.item.label }
+        guard matches.count == 1, let current = matches.first, current.options == pending.item.options,
+              current.value == pending.proposal.text else { return false }
+        return selectKey(current.id) == candidate.key
+    }
     private var page = ""
     func observe(waitForUpdates:Bool = false) async throws -> SceneState {
         guard !manual else { throw SignInRequired() }
@@ -286,7 +305,15 @@ struct PageBusy: Error {}
     }
 
     private func readControls() async throws -> SceneState {
-        for _ in 0..<24 where view?.isLoading == true { try await Task.sleep(for:.milliseconds(100)) }
+        guard let loadingView = view else { throw Problem("Web workspace closed.") }
+        let deadline = ContinuousClock.now.advanced(by:.seconds(15))
+        while loadingView.isLoading {
+            guard view === loadingView, window?.isVisible == true else { throw Problem("Web workspace changed or closed.") }
+            guard !manual else { throw SignInRequired() }
+            guard ContinuousClock.now < deadline else { throw PageBusy() }
+            try await Task.sleep(for:.milliseconds(150))
+        }
+        guard view === loadingView else { throw Problem("Web workspace changed or closed.") }
         let token = document
         let selected = selection
         try await checkPage()
@@ -322,18 +349,63 @@ struct PageBusy: Error {}
                           truncated:result["partial"] as? Bool ?? true)
     }
 
-    func apply(_ review: Review) async throws {
+    private func arguments(for review:Review) throws -> [String:Any] {
         let p = review.proposal, item = review.item
-        try await checkPage()
         guard ready, observed == document, !manual, observedFrame == selection, parentURL == view.url, try p.validate(in:review.scene) == item,
               item.identity == identities[item.id], let expected = fingerprints[item.id],
               try Policy.check(p,item,in:review.scene) == review.risk else { throw Problem("Expired page approval.") }
         try Task.checkCancellation()
-        let args: [String:Any] = ["command":p.operation.rawValue,"frameID":selection ?? "","target":item.id,"expected":expected,
-                                  "locationBefore":page,"replacement":p.finalValue(for:item) ?? ""]
+        return ["command":p.operation.rawValue,"frameID":selection ?? "","target":item.id,"expected":expected,
+                "locationBefore":page,"replacement":p.finalValue(for:item) ?? ""]
+    }
+
+    /// Locate the pending target without mutating the document or moving the pointer.
+    func outline(_ review:Review) async throws -> CGRect {
+        try await checkPage()
+        var args = try arguments(for:review)
+        args["command"] = "locate"
+        let token = scope
+        let unavailable = Problem("Target moved or is not visible. Inspect again.")
+        guard let view, let box = try await view.callAsyncJavaScript(Self.bridge,arguments:args,in:targetFrame?.frame,
+                    contentWorld:.defaultClient) as? [Double], box.count == 6, token == scope, ready else { throw unavailable }
+        var rect = CGRect(x:box[0],y:box[1],width:box[2],height:box[3])
+        var width = box[4], height = box[5]
+        guard width>0,height>0 else { throw unavailable }
+        if let child = targetFrame {
+            let geometry = """
+            const matches = [...document.querySelectorAll('iframe')].filter(f=>{try{return new URL(f.src).origin===site}catch{return false}});
+            if(matches.length!==1)return null;
+            const f=matches[0], r=f.getBoundingClientRect();
+            if(!f.clientWidth||!f.clientHeight||Math.abs(r.width-f.offsetWidth)>1||Math.abs(r.height-f.offsetHeight)>1)return null;
+            for(let p=f;p;p=p.parentElement)if(getComputedStyle(p).transform!=='none')return null;
+            return [r.x+f.clientLeft,r.y+f.clientTop,f.clientWidth,f.clientHeight,innerWidth,innerHeight];
+            """
+            guard let frame = try await view.callAsyncJavaScript(geometry,arguments:["site":child.origin],in:nil,
+                    contentWorld:.defaultClient) as? [Double], frame.count==6, token==scope else { throw unavailable }
+            rect = rect.applying(CGAffineTransform(scaleX:frame[2]/width,y:frame[3]/height)).offsetBy(dx:frame[0],dy:frame[1])
+            width = frame[4]
+            height = frame[5]
+        }
+        try await checkPage()
+        guard token==scope, width>0, height>0, let window = view.window, let primary = NSScreen.screens.first else { throw unavailable }
+        rect = rect.applying(CGAffineTransform(scaleX:view.bounds.width/width,y:view.bounds.height/height))
+        if !view.isFlipped { rect.origin.y = view.bounds.height-rect.maxY }
+        guard !rect.isEmpty, view.bounds.contains(rect) else { throw unavailable }
+        let screen = window.convertToScreen(view.convert(rect,to:nil))
+        return CGRect(x:screen.minX,y:primary.frame.maxY-screen.maxY,width:screen.width,height:screen.height)
+    }
+
+    func apply(_ review: Review) async throws {
+        try await checkPage()
+        let args = try arguments(for:review)
+        let p = review.proposal, item = review.item
+        let previousScope = scope
+        let key = p.operation == .choose ? selectKey(item.id) : nil
+        rebuiltCandidate = nil
         guard try await view.callAsyncJavaScript(Self.bridge,arguments:args,in:targetFrame?.frame,contentWorld:.defaultClient) as? Bool == true else {
             throw Problem("Web control changed, disappeared or is covered. Review the page again.")
         }
+        if let key, scope == previousScope { rebuiltCandidate = (review.id,key) }
     }
 
     // The isolated world holds node identities. Lookup, validation and action take
@@ -343,6 +415,21 @@ struct PageBusy: Error {}
     if (\#(sensitiveForm)) return command==="read" ? {private:true} : false;
     const state = globalThis.tandemNodes ||= { ids:new WeakMap(), next:1 };
     const clean = s => (s||'').replace(/\s+/g,' ').trim();
+    // Give repeated controls the name of their visible card, never a site-specific selector.
+    function itemName(el) {
+        let parent=el.parentElement;
+        for(let depth=0;parent && depth<4;depth++,parent=parent.parentElement){
+            const sibling=parent.previousElementSibling || parent.nextElementSibling;
+            const repeated=sibling && parent.localName===sibling.localName && parent.className &&
+                typeof parent.className==='string' && parent.className===sibling.className;
+            if(!repeated && !parent.matches('article,li,tr,[role=listitem]'))continue;
+            const headings=[...parent.querySelectorAll('h1,h2,h3,h4,[role=heading],a[href]')]
+                .filter(n=>n!==el && !n.contains(el) && n.getClientRects().length)
+                .map(n=>clean(n.innerText)).filter(t=>t && t.length<75);
+            if(new Set(headings).size===1)return headings[0];
+        }
+        return '';
+    }
     const rows = [], roots = [document];
     const nodes = new Map();
     let count = 0, partial = false;
@@ -350,7 +437,9 @@ struct PageBusy: Error {}
       for(const el of root.querySelectorAll('*')) {
         if(++count>4000 || rows.length>=64) {partial=true;break}
         if(el.shadowRoot) roots.push(el.shadowRoot);
-        if(!el.matches('button,a[href],input,textarea,select,details,h1,h2,h3,output,[role=button],[role=status],th,td')) continue;
+        const price=el.matches('[itemprop=price],[class*="price" i]') && !el.childElementCount &&
+            /^[£€¥$₹]\s*\d+(?:[.,]\d{1,2})?$/.test(clean(el.innerText));
+        if(!price && !el.matches('button,a[href],input,textarea,select,details,h1,h2,h3,output,[role=button],[role=status],[role=heading],th,td')) continue;
         if(el.matches(':disabled,[aria-disabled=true]') || el.closest('[inert],[hidden],[aria-hidden=true]') ||
           !el.getClientRects().length || (el.checkVisibility ? !el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) :
           (getComputedStyle(el).visibility!=='visible'||getComputedStyle(el).opacity==='0'))) continue;
@@ -365,28 +454,42 @@ struct PageBusy: Error {}
         let role='text',value='',options,checked,expand;
         const caption=el.labels?.[0];
         const name=caption && clean(Array.from(caption.childNodes).filter(n=>n!==el && !n.contains(el)).map(n=>n.textContent).join(' '));
-        let label=clean(el.getAttribute('aria-label') || name || el.placeholder || el.title);
+        const refs=(el.getAttribute('aria-labelledby')||'').split(/\s+/).slice(0,5)
+          .map(id=>id && root.getElementById(id)).filter(n=>n && n.getClientRects().length).map(n=>n.innerText).join(' ');
+        let label=clean(el.getAttribute('aria-label') || refs || name || el.placeholder || el.title);
+        if(tag==='a' && el.hasAttribute('href')){
+          let dest;try{dest=new URL(el.href)}catch{continue}
+          if(dest.protocol!=='https:'||dest.origin!==location.origin||el.hasAttribute('download')||dest.username||dest.password)continue;
+        }
         if(tag==='select'){
           if(el.multiple || el.options.length>40)continue;
           role='select'; options=Array.from(el.options).filter(o=>!o.matches(':disabled')).map(o=>o.label);
           value=el.selectedOptions[0]?.label||'';
         } else if(tag==='details'){role='details';expand=!el.open;value=el.open?'Open':'Closed'}
         else if(tag==='input' && el.type==='checkbox'){role='checkbox';checked=el.checked}
-        else if(tag==='button'||el.matches('[role=button],input[type=submit],input[type=button]')){role='button';label ||= clean(node.innerText||el.value)}
-        else if(tag==='a'){role='link';let u;try{u=new URL(el.href)}catch{continue}
-          if(u.protocol!=='https:'||u.origin!==location.origin||el.download||u.username||u.password)continue;
-          value=u.pathname;
+        else if(tag==='button'||el.matches('[role=button],input[type=submit],input[type=button]')){
+          role='button';label ||= clean(node.innerText||el.value);
+          if(label && !clean(node.innerText) && node.querySelector('img[alt]'))label='Image · '+label;
+          const owner=itemName(el);
+          if(label && owner && !label.includes(owner))label+=' · '+owner;
+        } else if(tag==='a'){
+          role='link';value=el.pathname;
+          if(!clean(node.innerText) && node.querySelector('img[alt]'))label='Image · '+(label || clean(node.querySelector('img[alt]').alt));
         } else if(tag==='input'||tag==='textarea'){
           if(el.readOnly||!label||el.value.length>400)continue;
           role='field';value=el.value;
         }
         label ||= clean(node.innerText);
+        if(price && role==='text'){const owner=itemName(el);if(owner){value=label;label=owner+' price'}}
         if(!label||label.length>120||value.length>400||options?.some(s=>s.length>90))continue;
         const top=root.elementFromPoint(x,y);
         const reveal=!(top && (top===node||node.contains(top)) && (!root.host||document.elementFromPoint(x,y)===root.host));
         if(!state.ids.has(el)) state.ids.set(el,state.next++);
         const id=state.ids.get(el);
-        const signature=JSON.stringify({id,role,label,value,options,checked,expand,reveal,
+        const selectKey=role==='select' && (el.id||el.name||el.getAttribute('aria-label')) ?
+          JSON.stringify([el.id,el.name,el.getAttribute('aria-label'),el.form?.action,el.form?.id,
+            itemName(el),Array.from(el.options,o=>[o.value,o.label,o.matches(':disabled')])]) : undefined;
+        const signature=JSON.stringify({id,role,label,value,options,checked,expand,reveal,selectKey,
           context:clean(el.closest('tr,li,article,fieldset')?.innerText).slice(0,300),
           type:el.type,href:el.href,action:el.form?.action,formAction:el.formAction,values:options?Array.from(el.options,o=>o.value):undefined});
         if(signature.length>8192){partial=true;continue}
@@ -398,6 +501,11 @@ struct PageBusy: Error {}
     const hit=nodes.get(target);
     if(location.href!==locationBefore||!hit||hit.signature!==expected)return false;
     const {el,node,reveal,role}=hit;
+    if(command==='locate'){
+      if(reveal)return false;
+      const r=node.getBoundingClientRect();
+      return [r.left,r.top,r.width,r.height,innerWidth,innerHeight];
+    }
     if(command==='reveal' && reveal){node.scrollIntoView({block:'center',inline:'center',behavior:'instant'});return true}
     if(reveal)return false;
     if(command==='expand'&&role==='details'&&!el.open){el.open=true;return true}

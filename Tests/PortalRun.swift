@@ -51,6 +51,14 @@ import WebKit
                 if let r = s.review {
                     print("Model",r.proposal)
                     guard r.proposal.operation == .choose, r.proposal.text == "North", r.item.label == "Region", r.risk == .consequential, s.steps == 1 else { throw Problem("Unexpected action") }
+                    let outline = try await browser.outline(r)
+                    guard let screen = NSScreen.screens.first, let window = browser.view.window else { throw Problem("Missing display") }
+                    let content = window.convertToScreen(browser.view.convert(browser.view.bounds,to:nil))
+                    let point = CGPoint(x:outline.midX-content.minX,y:outline.midY-(screen.frame.maxY-content.maxY))
+                    let inside = try await browser.view.callAsyncJavaScript("return document.elementFromPoint(x,y)===document.querySelector('iframe')",
+                        arguments:["x":point.x,"y":point.y],in:nil,contentWorld:.page)
+                    guard inside as? Bool == true, s.steps==1, s.review?.id == r.id else { throw Problem("Incorrect frame outline") }
+                    print("PASS current iframe outline in parent, no dispatch")
                     s.approve(r.id,confirmed:true)
                 }
                 if s.steps==2 && s.phase != .applying && s.phase != .observing { break }
@@ -65,6 +73,8 @@ import WebKit
             let old = try Runtime().review(Proposal(operation:.choose,target:select.id,text:"South",summary:"Stale test"),item:select,scene:scene,live:true)
             _ = try await browser.view.evaluateJavaScript("const f=document.querySelector('iframe');f.src=f.src;true")
             try await waitFor("frame reload") { browser.surfaces.first?.id != surface.id && !browser.surfaces.isEmpty }
+            do { _ = try await browser.outline(old); throw Problem("Old highlight accepted") }
+            catch let p as Problem where p.message.contains("frame") || p.message.contains("Expired") {}
             do { try await browser.apply(old); throw Problem("Old approval accepted") }
             catch let p as Problem where p.message.contains("frame") || p.message.contains("Expired") {}
             print("PASS replacement iframe invalidates approval")
@@ -72,6 +82,14 @@ import WebKit
             _ = try await browser.view.evaluateJavaScript("document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'}).innerHTML='<input type=password>';true")
             do { _ = try await browser.observe(); throw Problem("Observed password form") }
             catch is SignInRequired { print("PASS shadow password form blocks observation") }
+            let prior = browser.scope
+            browser.view.load(URLRequest(url:URL(string:home+"/slow")!))
+            try await waitFor("slow page started") { browser.view.isLoading }
+            let delayed = try await browser.observe()
+            guard prior != browser.scope, delayed.controls.contains(where:{$0.label=="Updated report"}) else {
+                throw Problem("Stale document after slow navigation")
+            }
+            print("PASS slow page navigation waited for fresh document and reset scope")
             browser.clear()
             try browser.open(home)
             try await waitFor("fresh") { browser.ready }

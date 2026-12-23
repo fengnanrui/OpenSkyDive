@@ -6,7 +6,8 @@ import AVFoundation
         NSApplication.shared.setActivationPolicy(.accessory)
         guard #available(macOS 26,*) else { exit(1) }
         let chat = Conversation()
-        chat.voice.locale = Locale(identifier:"en_US")
+        let mandarin = CommandLine.arguments.contains("zh")
+        chat.voice.locale = Locale(identifier:mandarin ? "zh_CN" : "en_US")
         let session = Session()
         session.live = true
         session.webMode = true
@@ -17,7 +18,8 @@ import AVFoundation
             guard condition() else { throw Problem("Timeout: "+name) }
         }
         func clip(_ name:String) throws -> AVAudioFile {
-            try AVAudioFile(forReading:URL(fileURLWithPath:".build/v4/"+name+".aiff"))
+            let directory = mandarin ? ".build/v5/zh" : ".build/v4"
+            return try AVAudioFile(forReading:URL(fileURLWithPath:directory+"/"+name+".aiff"))
         }
         func feed(_ name:String,_ stream:Duplex) async throws {
             let file = try clip(name)
@@ -37,7 +39,7 @@ import AVFoundation
         do {
             try session.browser.open("")
             try await Task.sleep(for:.seconds(1))
-            session.draft = "Expand Catalog and Filters. Select West for Region."
+            session.draft = "Expand Catalog and Filters. Select West for Region. Then press Show stock."
             session.start()
             try await wait("web controls") { session.phase == .sharing }
             session.share(session.shareID,continuous:true)
@@ -52,7 +54,8 @@ import AVFoundation
             } catch is CancellationError { print("PASS cancelled startup stays closed") }
             await chat.connect(session,offline:file.processingFormat)
             guard chat.ready, let stream = chat.audio else { throw Problem("Audio not ready") }
-            stream.speak(String(repeating:"The region selection is waiting for your review. ",count:5))
+            print("Duplex locale",chat.voice.locale.identifier)
+            chat.progress(session)
             try await wait("rendering",seconds:8) { stream.outputFrames > 480 }
             let frames = stream.outputFrames
             try await feed("correction",stream)
@@ -67,7 +70,10 @@ import AVFoundation
             guard try await session.browser.view.evaluateJavaScript("document.querySelector('select').value") as? String == "East" else { throw Problem("Independent readback failed") }
             try await feed("stop",stream)
             try await wait("spoken stop",seconds:10) { session.phase == .stopped && chat.audio == nil }
-            print("PASS continuous stream second utterance stopped task, independent DOM East, microphone never attached")
+            guard session.steps == 3, try await session.browser.view.evaluateJavaScript("document.querySelector('output').textContent") as? String == "Ready" else {
+                throw Problem("Spoken stop did not protect the next action")
+            }
+            print("PASS continuous stream second utterance stopped task before next press, independent DOM East, microphone never attached")
         } catch {
             print("FAIL",error,session.phase,chat.reply,chat.issue)
             for e in session.events.suffix(9) { print(e.title,e.detail) }

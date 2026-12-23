@@ -36,8 +36,14 @@ struct Sidebar: View {
                 }.pickerStyle(.segmented).labelsHidden().disabled(locked)
                     .onChange(of:session.webMode) { _,_ in session.clearLog() }
                 if session.provider.local {
-                    Toggle("Extended · 60 min / 100 actions",isOn:$session.extended)
+                    Toggle("Extended · up to 100 actions",isOn:$session.extended)
                         .help("Local model only. Critical steps still require review.").disabled(locked)
+                    if session.extended {
+                        Picker("Time limit", selection:$session.extendedMinutes) {
+                            Text("60 min").tag(60)
+                            Text("75 min").tag(75)
+                        }.pickerStyle(.segmented).disabled(locked)
+                    }
                 }
                 if session.longRun, session.phase.active, let start = session.started {
                     HStack { Label("Elapsed",systemImage:"clock"); Text(start,style:.timer).monospacedDigit() }
