@@ -1,0 +1,199 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Workspace: View {
+    @ObservedObject var session: Session
+    @StateObject private var voice = Voice()
+    @State private var omitted = Set<Int>()
+    @State private var setup = false
+    @State private var prefix = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Sidebar(session: session, voice: voice, setup: $setup)
+            Divider()
+            VStack(spacing: 0) {
+                header
+                Divider()
+                if session.events.isEmpty { welcome } else { timeline }
+                if let review = session.review {
+                    Decision(session: session, review: review).id(review.id).padding(.horizontal, 26).padding(.bottom, 18)
+                } else if session.phase == .sharing, let scene = session.scene {
+                    SharePreview(session: session, scene: scene, id: session.shareID, omitted: $omitted).id(session.shareID).padding(.horizontal, 26).padding(.bottom, 18)
+                } else if !session.phase.active {
+                    composer
+                } else {
+                    HStack {
+                        if session.phase != .paused { ProgressView().controlSize(.small) }
+                        Text(progress).foregroundStyle(.secondary)
+                        Spacer()
+                    }.padding(24)
+                }
+            }
+        }.background(Color.canvas).tint(.sea).frame(minWidth: 950, minHeight: 670)
+            .sheet(isPresented: $setup) { Setup(session: session, voice: voice) }
+            .onChange(of: voice.transcript) { _, words in session.draft = prefix + words }
+            .onChange(of:session.stage) { _,_ in omitted.removeAll() }
+            .onChange(of: session.phase) { _,phase in if !phase.active { omitted.removeAll() } }
+            .onReceive(NotificationCenter.default.publisher(for:.tandemStopVoice)) { _ in voice.stop() }
+            .onDisappear { voice.stop(); session.stop() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                voice.stop()
+                session.stop()
+            }
+    }
+
+    var progress: String {
+        switch session.phase {
+        case .observing: return "Reading the current window…"
+        case .planning: return session.live ? "Waiting for \(session.provider.display)…" : "Checking the practice note…"
+        case .stopping, .pausing: return "Waiting for the current action to settle…"
+        case .applying: return "Checking the target and applying your decision…"
+        default: return "Paused. Resume to check the window again."
+        }
+    }
+
+    var header: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Circle().fill(voice.listening ? Color.red : session.phase == .failed ? .orange : .sea).frame(width: 8, height: 8)
+                Text(voice.finishing ? "Transcribing" : voice.listening ? "Listening" : session.phase.rawValue).fontWeight(.semibold)
+            }.padding(.horizontal, 12).padding(.vertical, 7).background(Color.wash, in: Capsule())
+            if session.phase.active || session.steps > 0 {
+                Text("\(session.steps)/\(Session.limit) actions" + (session.live ? " · \(session.calls)/\(Session.callLimit) calls" : "")).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Spacer()
+            if session.phase.active {
+                let paused = session.phase == .paused
+                Button(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill") {
+                    if paused { session.resume() } else { session.pause() }
+                }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("Stop", systemImage: "stop.fill", role: .destructive) { session.stop() }
+                    .keyboardShortcut(".", modifiers: .command)
+            } else if !session.events.isEmpty {
+                Button("Clear history", systemImage: "trash") { session.clearLog() }.buttonStyle(.plain).foregroundStyle(.secondary)
+            } else {
+                Label("Review every action", systemImage: "checkmark.shield").foregroundStyle(.secondary)
+            }
+        }.controlSize(.large).padding(.horizontal, 26).padding(.top, 22).padding(.bottom, 18)
+    }
+
+    var welcome: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Spacer()
+            Image(systemName: session.live ? "macwindow" : "paperplane.fill")
+                .font(.system(size: 27, weight: .medium)).foregroundStyle(Color.sea)
+                .frame(width: 58, height: 58).background(Color.wash, in: RoundedRectangle(cornerRadius: 18))
+            Text(session.live ? "What should I do?" : "Try a practice run")
+                .font(.system(size: 30, weight: .bold, design: .rounded))
+            Text(session.live ? "Choose an app and describe a goal. Review its window data before sharing it with your model." :
+                    "Pick a sample or write your own note. You’ll see each proposed change before it happens.")
+                .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            Spacer().frame(height: 8)
+            if session.live {
+                sample("eye", "Describe the controls in this window.")
+                if session.destinations.isEmpty {
+                    sample("photo", "Describe the layout and key visual elements in this window.")
+                } else {
+                    sample("arrow.triangle.swap", "Summarize this window in one sentence and write it in the next app’s document.")
+                }
+            } else {
+                sample("pencil.line", "Weekend plans: Hike at sunrise, then brunch.")
+                sample("text.append", "Append Bring a camera and a picnic blanket.")
+                sample("character.cursor.ibeam", "Rename Saturday adventures")
+            }
+            Spacer()
+        }.frame(maxWidth: 510, maxHeight: .infinity, alignment: .leading).padding(.horizontal, 32)
+    }
+
+    private func sample(_ icon: String, _ text: String) -> some View {
+        Button {
+            session.draft = text
+            typing = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).foregroundStyle(Color.sea).frame(width: 20)
+                Text(text).multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "arrow.up.left").foregroundStyle(.tertiary)
+            }.padding(.horizontal, 15).frame(minHeight: 44).panel(radius: 11).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(voice.listening)
+    }
+
+    var timeline: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 19) {
+                    ForEach(session.events) { event in
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: event.symbol).foregroundStyle(Color.sea)
+                                .frame(width: 29, height: 29).background(Color.wash, in: Circle())
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(event.title).fontWeight(.semibold)
+                                    Spacer()
+                                    Text(event.time, format: .dateTime.hour().minute().second()).font(.caption).foregroundStyle(.tertiary)
+                                }
+                                if !event.detail.isEmpty { Text(event.detail).foregroundStyle(.secondary).lineSpacing(2) }
+                            }.textSelection(.enabled)
+                        }.id(event.id)
+                    }
+                }.padding(26)
+            }.onChange(of: session.events.count) { _, _ in
+                if let last = session.events.last { scroll.scrollTo(last.id, anchor: .bottom) }
+            }
+        }.frame(maxHeight: .infinity)
+    }
+
+    var composer: some View {
+        VStack(spacing: 10) {
+            if !voice.issue.isEmpty { Text(voice.issue).foregroundStyle(.orange) }
+            VStack(spacing: 12) {
+                TextField(voice.listening ? "Listening…" : session.live ? "Describe a task…" : "Write a note or give a practice command…",
+                          text: $session.draft, axis: .vertical)
+                    .font(.system(size: 15)).lineLimit(2...4).textFieldStyle(.plain).focused($typing)
+                    .disabled(voice.listening)
+                HStack {
+                    Button {
+                        if voice.listening { voice.end(); return }
+                        voice.refresh()
+                        guard voice.mic && voice.speech else { setup = true; return }
+                        prefix = session.draft + (session.draft.isEmpty ? "" : " ")
+                        voice.start()
+                    } label: {
+                        Label(voice.finishing ? "Cancel" : voice.listening ? "End dictation" : "Dictate", systemImage: voice.listening ? "stop.circle.fill" : "mic.fill")
+                            .foregroundStyle(voice.listening ? Color.red : .sea).padding(7)
+                    }.buttonStyle(.plain)
+                    Spacer()
+                    Menu {
+                        Picker("Voice language",selection:$voice.locale) {
+                            Text("System").tag(Locale.current)
+                            ForEach(["en_US","zh_CN"].filter { Locale(identifier:$0) != Locale.current },id:\.self) { code in
+                                Text(Locale.current.localizedString(forIdentifier:code) ?? code).tag(Locale(identifier:code))
+                            }
+                        }
+                        if #available(macOS 26,*) {
+                            Button("Transcribe local audio…") {
+                                let panel = NSOpenPanel()
+                                panel.allowedContentTypes = [.audio]
+                                if panel.runModal() == .OK, let url = panel.url {
+                                    prefix = session.draft + (session.draft.isEmpty ? "" : " ")
+                                    voice.load(url)
+                                }
+                            }
+                        }
+                    } label: { Image(systemName:"waveform") }
+                        .menuStyle(.borderlessButton).frame(width:42).disabled(voice.listening)
+                        .help("Voice language and local audio")
+                    Text("⌘ ↩").foregroundStyle(.tertiary)
+                    Button(session.live ? "Inspect" : "Run demo", systemImage: "arrow.up") { session.start() }
+                        .keyboardShortcut(.return, modifiers: .command).buttonStyle(Solid())
+                        .disabled(voice.listening || session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }.padding(15).panel(radius: 17).shadow(color: .black.opacity(0.04), radius: 8, y: 3)
+            Text(session.live ? "Inspect reads the selected window locally first." : "Demo uses simple commands. Nothing leaves this Mac.")
+                .font(.callout).foregroundStyle(.secondary)
+        }.padding(.horizontal, 26).padding(.bottom, 20)
+    }
+}

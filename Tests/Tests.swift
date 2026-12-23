@@ -1,0 +1,309 @@
+import Foundation
+
+struct CheckFailure: Error { let message: String }
+func check(_ result: Bool, _ message: String) throws {
+    if !result { throw CheckFailure(message: message) }
+    print("PASS  " + message)
+}
+
+func rejects(_ body: () throws -> Void) -> Bool {
+    do { try body(); return false } catch { return true }
+}
+
+actor SimulatedWindow: WindowDriver {
+    var applied = 0
+    var changed = false
+    var frozen = false
+    func mutate() { changed = true }
+    func freeze() { frozen = true }
+    func observe(_ target: Target, run: UUID) -> SceneState {
+        SceneState(app: target.name, window: "Sample", controls: [
+            Control(id: 2, role: "AXButton", label: changed ? "Other" : "Increment",
+                    value: frozen ? "0" : String(applied), press: true, replace: false)
+        ], truncated: false)
+    }
+    func apply(_ proposal: Proposal, target: Target, run: UUID, expected: SceneState) throws {
+        guard observe(target, run: run) == expected else { throw Problem("Window changed") }
+        applied += 1
+    }
+    func forget(_ run: UUID) {}
+}
+
+actor ModelStub {
+    var inputs: [PlannerAPI.Input] = []
+    var late = false
+    var forever = false
+    func setLate() { late = true }
+    func repeatActions() { forever = true }
+    func next(_ input: PlannerAPI.Input, _: Provider) async throws -> Proposal {
+        inputs.append(input)
+        if late {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { continuation.resume() }
+            }
+        }
+        if !forever && !input.history.isEmpty { return Proposal(operation: .done, summary: "Complete") }
+        return Proposal(operation: .press, target: 2, summary: "Press increment")
+    }
+}
+
+@main
+struct Tests {
+    @MainActor
+    static func wait(_ session: Session, _ phase: Phase) async throws {
+        for _ in 0..<500 {
+            if session.phase == phase { return }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        throw CheckFailure(message: "Expected \(phase), got \(session.phase) \(session.events.last?.detail ?? "")")
+    }
+
+    @MainActor
+    static func live(_ desktop: SimulatedWindow, _ model: ModelStub) -> Session {
+        let session = Session(delay: 1_000_000, desktop: desktop, plan: model.next)
+        session.live = true
+        session.target = Target(id: 123, name: "Test", launched: nil)
+        session.draft = "Increment"
+        session.start()
+        return session
+    }
+
+    @MainActor
+    static func main() async throws {
+        let demo = Session(delay: 2_000_000)
+        demo.draft = "Write a note titled Road trip: Pack a camera."
+        demo.start()
+        try await wait(demo, .reviewing)
+        try check(demo.note == Note() && demo.review?.proposal.text == "Road trip", "approval required before first edit")
+        demo.pause()
+        demo.approve(demo.review?.id ?? UUID())
+        try check(demo.review == nil && demo.note == Note() && demo.phase == .paused, "pause invalidates review")
+        demo.resume()
+        try await wait(demo, .reviewing)
+        demo.approve(demo.review?.id ?? UUID())
+        demo.approve(demo.review?.id ?? UUID())
+        try await wait(demo, .reviewing)
+        try check(demo.note == Note(title: "Road trip") && demo.steps == 1, "one approval allows only one edit")
+        demo.approve(demo.review?.id ?? UUID())
+        try await wait(demo, .finished)
+        let expected = Note(title: "Road trip", body: "Pack a camera.")
+        try check(demo.note == expected && demo.steps == 2, "observed result after second edit")
+        demo.draft = "Append Keep this."
+        demo.start()
+        try await wait(demo, .reviewing)
+        try check(demo.review?.proposal.text == "Pack a camera.\nKeep this.", "append uses current content")
+        demo.stop(rejected: true)
+        try check(demo.note == expected && demo.review == nil, "decline preserves old note")
+        demo.draft = "Clear note"
+        demo.start()
+        demo.stop()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        try check(demo.phase == .stopped && demo.note == expected, "stop cancels observation")
+        demo.draft = String(repeating: "a", count: 4001)
+        demo.start()
+        try check(demo.phase == .failed, "oversized request blocked")
+
+        try check(ControlPolicy.protected(role: "AXTextField", subrole: "AXSecureTextField")
+                  && ControlPolicy.protected(role: "AXPasswordField", subrole: ""), "protected roles and subroles skipped")
+        try check(!ControlPolicy.canReplace(role: "AXTextField", current: nil)
+                  && !ControlPolicy.canReplace(role: "AXTextArea", current: String(repeating: "a", count: 401))
+                  && ControlPolicy.canReplace(role: "AXTextField", current: ""), "unreadable or truncated values cannot be overwritten")
+        let scene = expected.scene
+        let write = Review(risk:.consequential,proposal:Proposal(operation:.replace,target:1,text:String(repeating:"x",count:400),summary:"Write result"),
+                           item:scene.controls[0],scene:scene)
+        let clipped = Control(id:1,role:"Title",label:"Title",value:write.proposal.text!,press:false,replace:false)
+        try check(!ResultCheck.verified(write,after:SceneState(app:scene.app,window:scene.window,controls:[clipped],truncated:true)),
+                  "clipped or unreadable field cannot verify a write from its prefix")
+        let field = Control(id:1,role:"AXTextField",label:"Name",value:"abc",press:false,replace:true,canFocus:true,identity:UUID())
+        let toggle = Control(id:2,role:"AXCheckBox",label:"Show legend",value:"0",press:false,replace:false,checked:false,identity:UUID())
+        let slider = Control(id:3,role:"AXSlider",label:"Zoom",value:"25",press:false,replace:false,limits:[0,100],identity:UUID())
+        let form = SceneState(app:"Lab",window:"Form",controls:[field,toggle,slider],truncated:false)
+        let suffix = Proposal(operation:.append,target:1,text:" XYZ",summary:"append")
+        let change = try Runtime().review(suffix,item:field,scene:form,live:true)
+        try check(change.risk == .consequential && suffix.finalValue(for:field) == "abc XYZ","append reviews the complete result before replacing existing text")
+        try check(rejects { _ = try Proposal(operation:.append,target:1,text:String(repeating:"a",count:3998),summary:"too long").validate(in:form) },
+                  "append size bound includes the old value")
+        try check(rejects { _ = try Policy.check(Proposal(operation:.append,target:1,text:"@example.com",summary:"split"),field,in:form) },
+                  "sensitive data spanning current value and suffix blocked")
+        let checkBox = Proposal(operation:.check,target:2,summary:"show")
+        let boxReview = try Runtime().review(checkBox,item:toggle,scene:form,live:true)
+        try check(boxReview.risk == .consequential && ResultCheck.matchesGoal("Check the Show legend checkbox.",boxReview)
+                  && !ResultCheck.matchesGoal("Check the Show legend checkbox and save.",boxReview),"checkbox consent and exact goal boundary")
+        try check([Operation.press,.uncheck,.focus,.nextField,.previousField].allSatisfy { op in
+            rejects { _ = try Proposal(operation:op,target:2,summary:"wrong").validate(in:form) }
+        },"checkbox cannot be blindly toggled or addressed as a field")
+        try check(["-1","101","25","nan","inf","abc"].allSatisfy { number in
+            rejects { _ = try Proposal(operation:.setSlider,target:3,text:number,summary:"wrong").validate(in:form) }
+        },"slider rejects invalid, non-finite, out-of-range and duplicate values")
+        let sliderReview = try Runtime().review(Proposal(operation:.setSlider,target:3,text:"40",summary:"set"),item:slider,scene:form,live:true)
+        try check(sliderReview.risk == .consequential && ResultCheck.matchesGoal("Set Zoom to 40.",sliderReview),"slider goal and explicit confirmation")
+        let formData = try JSONEncoder().encode(form)
+        try check(!String(decoding:formData,as:UTF8.self).contains(field.identity!.uuidString),"AX object identities never transmitted")
+        var replaced = field
+        replaced.identity = UUID()
+        let rebuilt = SceneState(app:"Lab",window:"Form",controls:[replaced,toggle,slider],truncated:false)
+        var writes = Runtime()
+        writes.record(change)
+        try check(writes.reconcile(rebuilt,request:"Append XYZ to Name")?.uncertainWrite == true,"lost original control prevents continuing an uncertain write")
+        try check(rejects { _ = try writes.review(suffix,item:replaced,scene:rebuilt,live:true) },
+                  "object recreation cannot reset duplicate-action protection")
+        let invalid = [
+            Proposal(operation: .press, target: 2, summary: "press read-only"),
+            Proposal(operation: .replace, target: 1, summary: "missing text"),
+            Proposal(operation: .replace, target: 9, text: "a", summary: "unknown id"),
+            Proposal(operation: .replace, target: 1, text: "ab\u{0}cd", summary: "control code"),
+            Proposal(operation: .done, target: 1, summary: "unexpected target")
+        ]
+        try check(invalid.allSatisfy { p in rejects { _ = try p.validate(in: scene) } }, "malformed and disallowed proposals rejected")
+        let provider = Provider(endpoint: "http://127.0.0.1:1234/v1/chat/completions", model: "test-model", key: "synthetic-test")
+        let input = PlannerAPI.Input(request: "Hello", scene: scene, history: [])
+        let req = try PlannerAPI.request(for: input, provider: provider)
+        let body = String(decoding: req.httpBody!, as: UTF8.self)
+        try check(req.httpMethod == "POST" && req.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-test"
+                  && body.contains("test-model") && body.contains("Pack a camera.") && !body.contains("synthetic-test"),
+                  "provider payload contains observation and model, key only in header")
+        try check(["http://example.com/v1", "https://bad:auth@example.com/api", "file:///tmp/path",
+                   "http://localhost.evil.test/api", "https://example.com/api?token=x"].allSatisfy { Provider(endpoint: $0).url == nil },
+                  "unsafe endpoint forms rejected")
+        let response = #"{"choices":[{"message":{"content":"{\"operation\":\"press\",\"target\":2,\"summary\":\"Next\"}"}}]}"#
+        let parsed = try PlannerAPI.decode(Data(response.utf8))
+        try check(parsed.operation == .press && parsed.target == 2, "Chat Completions response decoded")
+        try check(rejects { _ = try PlannerAPI.decode(Data(response.replacingOccurrences(of: "press", with: "shell").utf8)) },
+                  "unknown operation blocked")
+        try check(rejects { _ = try PlannerAPI.decode(Data("bad".utf8)) }, "malformed provider reply blocked")
+
+        let window = SimulatedWindow(), model = ModelStub()
+        let s = live(window, model)
+        try await wait(s, .sharing)
+        try check(await model.inputs.isEmpty, "no model call before sharing consent")
+        s.share(s.shareID)
+        try await wait(s, .reviewing)
+        try check(await window.applied == 0, "no live press before approval")
+        s.approve(s.review?.id ?? UUID())
+        try await wait(s, .sharing)
+        s.share(s.shareID)
+        try await wait(s, .unverified)
+        let calls = await model.inputs
+        try check(await window.applied == 1 && calls.count == 2 && calls.last?.history.count == 1
+                  && calls.last?.scene.controls.first?.value == "1", "live driver reobserves and sends history after approval")
+        let changed = live(window, model)
+        try await wait(changed, .sharing)
+        changed.share(changed.shareID)
+        try await wait(changed, .reviewing)
+        await window.mutate()
+        changed.approve(changed.review?.id ?? UUID())
+        try await wait(changed, .failed)
+        try check(await window.applied == 1, "stale-window driver rejection ends run without retry")
+        let slow = ModelStub()
+        await slow.setLate()
+        let canceled = live(window, slow)
+        try await wait(canceled, .sharing)
+        canceled.share(canceled.shareID)
+        try await Task.sleep(nanoseconds: 15_000_000)
+        canceled.stop()
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try check(canceled.review == nil && canceled.phase == .stopped, "late model reply ignored after stop")
+        let endless = ModelStub()
+        await endless.repeatActions()
+        let limited = live(window, endless)
+        try await wait(limited, .sharing)
+        limited.share(limited.shareID)
+        for _ in 0..<Session.limit {
+            try await wait(limited, .reviewing)
+            limited.approve(limited.review?.id ?? UUID())
+            try await wait(limited, .sharing)
+            limited.share(limited.shareID)
+        }
+        try await wait(limited, .failed)
+        try check(limited.steps == Session.limit && limited.events.last!.detail.contains("limit"), "10-action limit")
+        await window.freeze()
+        let stuck = live(window, endless)
+        try await wait(stuck, .sharing)
+        stuck.share(stuck.shareID)
+        try await wait(stuck, .reviewing)
+        stuck.approve(stuck.review?.id ?? UUID())
+        try await wait(stuck, .sharing)
+        stuck.share(stuck.shareID)
+        try await wait(stuck, .failed)
+        try check(stuck.steps == 1 && stuck.events.last!.detail.contains("same action"), "repeat on unchanged view blocked")
+
+        let budgetModel = ModelStub()
+        let budget = live(SimulatedWindow(), budgetModel)
+        for _ in 0..<Session.callLimit {
+            try await wait(budget,.sharing)
+            budget.share(budget.shareID)
+            try await wait(budget,.reviewing)
+            budget.pause()
+            budget.resume()
+        }
+        try await wait(budget,.failed)
+        try check(await budgetModel.inputs.count == 14 && budget.steps == 0, "pause cycles cannot exceed call limit")
+        let excludedModel = ModelStub()
+        let excluded = live(SimulatedWindow(),excludedModel)
+        try await wait(excluded,.sharing)
+        excluded.share(excluded.shareID,excluding:[2])
+        try await wait(excluded,.failed)
+        try check(await excludedModel.inputs[0].scene.controls.isEmpty && excluded.steps == 0, "excluded controls neither shared nor actionable")
+        try check(ResultCheck.end(Proposal(operation:.done,summary:"Blocked. No editable target available."),practice:false) == .blocked,
+                  "legacy blocked response cannot report success")
+        try check(ResultCheck.end(Proposal(operation:.completed,summary:"Finished"),practice:false) == .unverified,
+                  "model completion alone is not verified")
+        let save = Control(id:1,role:"AXButton",label:"Save",value:"",press:true,replace:false)
+        let saveAction = Proposal(operation:.press,target:1,summary:"Just look")
+        let saveView = SceneState(app:"Lab",window:"test",controls:[save],truncated:false)
+        let risk = try Policy.check(saveAction,save,in:saveView)
+        try check(risk == .consequential, "risk derived from actual control, independent of model summary")
+        let duplicate = Control(id:2,role:save.role,label:save.label,value:"",press:true,replace:false)
+        try check(rejects { _ = try Policy.check(saveAction,save,in:SceneState(app:"Lab",window:"test",controls:[save,duplicate],truncated:false)) },
+                  "ambiguous same-name controls refused")
+        try check(!Policy.allowedApp("Terminal") && Policy.sensitive("private@example.com") && Policy.sensitive("API key"),"protected applications and common sensitive patterns blocked")
+        var run = Runtime()
+        let one = try run.review(saveAction,item:save,scene:saveView,live:true)
+        run.record(one)
+        let two = try run.review(saveAction,item:duplicate,scene:scene,live:true)
+        run.record(two)
+        try check(rejects { _ = try run.review(saveAction,item:save,scene:saveView,live:true) }, "A-B-A loop detected")
+
+        let approved = Target(id:456,name:"Destination",launched:nil)
+        let passage = Proposal(operation:.handoff,text:"Maple",summary:"Carry room name")
+        try check(rejects { _ = try passage.validate(in:scene) }, "cannot leave single-app mode by model request")
+        var forged = passage
+        forged.target = 99
+        try check(rejects { _ = try forged.validate(in:scene,next:approved) }, "model cannot supply a destination process")
+        let transferItem = try passage.validate(in:scene,next:approved)!
+        let transferRisk = try Policy.check(passage,transferItem,in:scene)
+        try check(transferRisk == .consequential, "handoffs always require additional confirmation")
+        var sensitive = passage
+        sensitive.text = "personal@example.com"
+        try check(rejects { _ = try Policy.check(sensitive,transferItem,in:scene) }, "sensitive handoff rejected")
+        let routeWindow = SimulatedWindow()
+        let routed = Session(delay:1_000_000,desktop:routeWindow,plan:{ _,_ in passage })
+        routed.live = true
+        routed.draft = "Copy room"
+        routed.target = Target(id:789,name:"Source",launched:nil)
+        routed.destinations = [approved]
+        routed.start()
+        try await wait(routed,.sharing)
+        routed.destinations = [Target(id:777,name:"Changed",launched:nil)]
+        routed.share(routed.shareID)
+        try await wait(routed,.reviewing)
+        let ticket = routed.review!.id
+        routed.approve(ticket)
+        try check(routed.phase == .reviewing && routed.nextTarget == approved,"route frozen and unconfirmed switch blocked")
+        await routeWindow.mutate()
+        routed.approve(ticket,confirmed:true)
+        try await wait(routed,.failed)
+        try check(await routeWindow.applied == 0,"source drift blocks switch before dispatch")
+        let sample = Data([255,216,255,217])
+        let bounds = CGRect(x:100,y:100,width:800,height:600)
+        let img = VisualFrame(jpeg:sample,bounds:bounds,scope:.window)
+        try check(img.region(for:CGRect(x:500,y:250,width:80,height:60)) == [500,250,100,100], "Retina-independent normalized visual coordinates")
+        var visual = PlannerAPI.Input(request:"Look",scene:scene,history:[],image:img)
+        let raw = try JSONEncoder().encode(visual)
+        let packet = try PlannerAPI.request(for:visual,provider:provider)
+        try check(!String(decoding:raw,as:UTF8.self).contains("jpeg") &&
+                 String(decoding:packet.httpBody!,as:UTF8.self).contains("image_url"), "only explicit multimodal request embeds image")
+        visual.image = VisualFrame(jpeg:sample,bounds:bounds,scope:.display)
+        try check(rejects { _ = try PlannerAPI.request(for:visual,provider:provider) },"no full-display network upload")
+    }
+}

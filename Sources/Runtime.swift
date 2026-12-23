@@ -1,0 +1,71 @@
+import Foundation
+
+/// Per-run evidence. A model decision is never an execution receipt.
+struct Runtime {
+    static let actionLimit = 10
+    static let callLimit = 14
+    private(set) var history = [Turn]()
+    private var accepted = [Review]()
+    private(set) var pending: Review?
+    private(set) var transfer: String?
+
+    mutating func switched(_ review: Review, to destination: Target) {
+        accepted.append(review)
+        transfer = review.proposal.text
+        history.append(Turn(operation:.handoff,label:review.scene.app + " → " + destination.name,
+                            result:"Approved switch. See transfer for the reviewed data."))
+    }
+
+    mutating func record(_ review: Review) {
+        accepted.append(review)
+        pending = review
+    }
+
+    struct Outcome {
+        let message: String
+        let verified: Bool
+        let goalReached: Bool
+        let transferWritten: Bool
+        let uncertainWrite: Bool
+    }
+
+    mutating func reconcile(_ scene: SceneState, request: String) -> Outcome? {
+        guard let last = pending else { return nil }
+        let verified = ResultCheck.verified(last, after:scene)
+        let result = verified ? "\(last.proposal.operation.title) verified by readback" :
+            (scene == last.scene ? "No visible change" : "View changed · effect unverified")
+        history.append(Turn(operation:last.proposal.operation,label:last.label,result:result))
+        pending = nil
+        let op = last.proposal.operation
+        return Outcome(message:result, verified:verified,
+                       goalReached:verified && ResultCheck.matchesGoal(request,last),
+                       transferWritten:verified && op.writesText && last.proposal.text == transfer,
+                       uncertainWrite:!verified && (op.writesText || [.check,.uncheck,.setSlider].contains(op)))
+    }
+
+    func review(_ proposal: Proposal, item: Control, scene: SceneState, live: Bool) throws -> Review {
+        guard accepted.count < Self.actionLimit else { throw Problem("Reached the 10-action limit. Check the result before starting again.") }
+        if accepted.contains(where: { $0.scene.sameView(as:scene) && $0.item.id == item.id && $0.item.label == item.label && $0.item.value == item.value &&
+            $0.proposal.operation == proposal.operation && $0.proposal.text == proposal.text }) {
+            throw Problem("The same action was proposed on a previous view. Check the app before retrying.")
+        }
+        let risk = try live ? Policy.check(proposal,item,in:scene) : Risk.regular
+        return Review(risk:risk,proposal:proposal,item:item,scene:scene)
+    }
+
+    func input(request: String, snapshot: SceneState, plan: String?, visual: String?, omitted: Set<Int>, next:Target? = nil, image:VisualFrame? = nil) -> PlannerAPI.Input {
+        let controls = snapshot.controls.filter { !omitted.contains($0.id) }.map { original in
+            var item = original
+            // Avoid transmitting absolute display positions. A path may repeat the
+            // label of a parent control that the user excluded from this turn.
+            item.region = image?.region(for:item.frame)
+            item.frame = nil
+            item.identity = nil
+            if !omitted.isEmpty { item.path = nil }
+            return item
+        }
+        let scene = SceneState(app:snapshot.app, window:snapshot.window, controls:controls,
+                               truncated:snapshot.truncated || !omitted.isEmpty)
+        return PlannerAPI.Input(request:request,scene:scene,history:history,plan:plan,visualText:visual,nextApp:next?.name,transfer:transfer,image:image)
+    }
+}

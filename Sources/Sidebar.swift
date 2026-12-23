@@ -1,0 +1,125 @@
+import SwiftUI
+
+struct Sidebar: View {
+    @ObservedObject var session: Session
+    @ObservedObject var voice: Voice
+    @Binding var setup: Bool
+    @State private var apps: [Target] = []
+
+    var locked: Bool { session.phase.active || voice.listening }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 10) {
+                Emblem()
+                Text("Tandem").font(.system(size: 22, weight: .bold, design: .rounded))
+                Spacer()
+                Button { setup = true } label: {
+                    Image(systemName: "gearshape").font(.title3).frame(width: 30, height: 30)
+                }.buttonStyle(.plain).help("Setup · Providers and permissions").disabled(locked)
+            }
+            Picker("Mode", selection: $session.live) {
+                Text("Demo").tag(false)
+                Text("Live Mac").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.large).disabled(locked)
+                .onChange(of: session.live) { _, live in
+                    session.clearLog()
+                    if live { refresh() }
+                }
+            if session.live { desktop } else { practice }
+            Divider()
+            HStack(spacing: 10) {
+                Image(systemName: session.live ? "network" : "lock.shield").font(.title2).foregroundStyle(Color.sea)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(session.live ? session.provider.display : "Local planner").fontWeight(.semibold).lineLimit(1)
+                    Text(session.live ? (session.provider.local ? "On this Mac" : session.provider.url?.host ?? "Check setup") : "Offline · No API key").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }.padding(.horizontal, 22).padding(.top, 28).padding(.bottom, 24)
+            .frame(width: 310).frame(maxHeight: .infinity).background(Color.wash)
+    }
+
+    var practice: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Caption("Practice workspace")
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Image(systemName: "note.text").foregroundStyle(Color.sea)
+                    Text("Practice note").fontWeight(.medium)
+                    Spacer()
+                    Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(Color.sea)
+                }.foregroundStyle(.secondary)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(session.note.title.isEmpty ? "Untitled" : session.note.title)
+                            .font(.system(size: 21, weight: .semibold, design: .serif))
+                            .foregroundStyle(session.note.title.isEmpty ? .secondary : .primary)
+                        Text(session.note.body.isEmpty ? "Your note will appear here." : session.note.body)
+                            .font(.system(size: 14)).lineSpacing(5).foregroundStyle(session.note.body.isEmpty ? .secondary : .primary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+            }.padding(18).panel().shadow(color: .black.opacity(0.035), radius: 6, y: 3)
+            Text("Only this note can change. Try “Title: body”, “Append …”, “Rename …” or “Clear note”. Quitting discards the note.")
+                .foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    func refresh() {
+        apps = Target.available()
+        if let target = session.target, !apps.contains(target) { session.target = nil }
+        if !session.destinations.allSatisfy(apps.contains) { session.destinations = [] }
+        voice.refresh()
+    }
+
+    var desktop: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Caption("Target app")
+                Spacer()
+                Button { refresh() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).help("Refresh apps")
+            }
+            Picker("Target app", selection: $session.target) {
+                Text("Select an app…").tag(nil as Target?)
+                ForEach(apps) { app in Text(app.name + " · " + String(app.id)).tag(Optional(app)) }
+            }.labelsHidden().controlSize(.large)
+            .onChange(of:session.target) { _,_ in session.destinations = [] }
+            if let first = session.target {
+                VStack(alignment:.leading,spacing:8) {
+                    HStack {
+                        Caption("App sequence")
+                        Spacer()
+                        if !session.destinations.isEmpty {
+                            Button("Undo last") { session.destinations.removeLast() }.buttonStyle(.link)
+                        }
+                    }
+                    ForEach(Array(([first] + session.destinations).enumerated()),id:\.offset) { step,app in
+                        HStack {
+                            Image(systemName:session.stage == step ? "arrow.right.circle.fill" : "circle")
+                                .foregroundStyle(Color.sea)
+                            Text("\(step+1)  \(app.name) · \(app.id)").lineLimit(1)
+                        }.fontWeight(session.stage == step ? .semibold : .regular)
+                    }
+                    if session.destinations.count < 3 {
+                        Menu("Add next app…") {
+                            ForEach(apps.filter { $0 != (session.destinations.last ?? first) && Policy.allowedApp($0.name) }) { app in
+                                Button(app.name + " · " + String(app.id)) { session.destinations.append(app) }
+                            }
+                        }
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Label(voice.accessibility ? "Accessibility allowed" : "Accessibility needed",
+                      systemImage: voice.accessibility ? "checkmark.circle.fill" : "hand.raised")
+                    .fontWeight(.semibold).foregroundStyle(Color.sea)
+                Text("Check each window before sharing. Use Add next app to carry a reviewed result forward.")
+                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                Button("Provider & permissions…") { setup = true }
+            }.padding(16).panel()
+            Text("Switches require approval. Other actions may run in the background.")
+                .foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }.disabled(locked)
+    }
+}
