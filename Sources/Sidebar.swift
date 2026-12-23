@@ -1,9 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Sidebar: View {
     @ObservedObject var session: Session
     @ObservedObject var voice: Voice
     @Binding var setup: Bool
+    @State private var picking = false
+    @State private var pickerIssue = ""
     @State private var apps: [Target] = []
 
     var locked: Bool { session.phase.active || voice.listening }
@@ -84,7 +87,37 @@ struct Sidebar: View {
                 ForEach(apps) { app in Text(app.name + " · " + String(app.id)).tag(Optional(app)) }
             }.labelsHidden().controlSize(.large)
             .onChange(of:session.target) { _,_ in session.destinations = [] }
-            if let first = session.target {
+            Toggle("AI app & window navigation",isOn:$session.navigate)
+                .onChange(of:session.navigate) { _, enabled in
+                    if enabled && session.appChoices.isEmpty { session.appChoices = AppChoice.suggested() }
+                }
+            if session.navigate {
+                VStack(alignment:.leading,spacing:7) {
+                    Caption("Apps AI can propose opening")
+                    ScrollView {
+                        ForEach(session.appChoices) { item in
+                            HStack {
+                                Text(item.name).lineLimit(1).help(item.url.path)
+                                Spacer()
+                                Button { session.appChoices.removeAll { $0.id == item.id } } label: {
+                                    Image(systemName:"minus.circle")
+                                }.buttonStyle(.plain).accessibilityLabel("Remove " + item.name)
+                            }
+                        }
+                    }.frame(height:96)
+                    Button("Add application…") { picking = true }.disabled(session.appChoices.count >= 20)
+                    if !pickerIssue.isEmpty { Text(pickerIssue).foregroundStyle(.orange) }
+                    if let active = session.activeTarget { Text("Active · " + active.name).bold() }
+                }.fileImporter(isPresented:$picking,allowedContentTypes:[.applicationBundle]) { result in
+                    guard case .success(let url) = result else { return }
+                    guard let item = AppChoice(url), !session.appChoices.contains(where: { $0.id == item.id }) else {
+                        pickerIssue = "Unavailable, protected or already listed."
+                        return
+                    }
+                    pickerIssue = ""
+                    session.appChoices.append(item)
+                }
+            } else if let first = session.target {
                 VStack(alignment:.leading,spacing:8) {
                     HStack {
                         Caption("App sequence")
@@ -113,7 +146,7 @@ struct Sidebar: View {
                 Label(voice.accessibility ? "Accessibility allowed" : "Accessibility needed",
                       systemImage: voice.accessibility ? "checkmark.circle.fill" : "hand.raised")
                     .fontWeight(.semibold).foregroundStyle(Color.sea)
-                Text("Check each window before sharing. Use Add next app to carry a reviewed result forward.")
+                Text(session.navigate ? "Leave Target app empty to let AI choose. Review app names and window titles before sharing." : "Check each window before sharing. Use Add next app to carry a reviewed result forward.")
                     .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 Button("Provider & permissions…") { setup = true }
             }.padding(16).panel()

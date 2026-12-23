@@ -5,6 +5,7 @@ struct Runtime {
     static let actionLimit = 10
     static let callLimit = 14
     private(set) var history = [Turn]()
+    private var activatedApp: Target?
     private var accepted = [Review]()
     private(set) var pending: Review?
     private(set) var transfer: String?
@@ -16,7 +17,8 @@ struct Runtime {
                             result:"Approved switch. See transfer for the reviewed data."))
     }
 
-    mutating func record(_ review: Review) {
+    mutating func record(_ review: Review, activated: Target? = nil) {
+        activatedApp = activated
         accepted.append(review)
         pending = review
     }
@@ -29,9 +31,15 @@ struct Runtime {
         let uncertainWrite: Bool
     }
 
-    mutating func reconcile(_ scene: SceneState, request: String) -> Outcome? {
+    mutating func reconcile(_ scene: SceneState, request: String, observed: Target? = nil) -> Outcome? {
         guard let last = pending else { return nil }
-        let verified = ResultCheck.verified(last, after:scene)
+        let verified: Bool
+        if last.proposal.operation == .openApp {
+            verified = activatedApp != nil && activatedApp == observed && scene.app == observed?.name
+        } else {
+            verified = ResultCheck.verified(last, after:scene)
+        }
+        activatedApp = nil
         let result = verified ? "\(last.proposal.operation.title) verified by readback" :
             (scene == last.scene ? "No visible change" : "View changed · effect unverified")
         history.append(Turn(operation:last.proposal.operation,label:last.label,result:result))
@@ -46,7 +54,7 @@ struct Runtime {
     func review(_ proposal: Proposal, item: Control, scene: SceneState, live: Bool) throws -> Review {
         guard accepted.count < Self.actionLimit else { throw Problem("Reached the 10-action limit. Check the result before starting again.") }
         if accepted.contains(where: { $0.scene.sameView(as:scene) && $0.item.id == item.id && $0.item.label == item.label && $0.item.value == item.value &&
-            $0.proposal.operation == proposal.operation && $0.proposal.text == proposal.text }) {
+            $0.proposal.operation == proposal.operation && $0.proposal.text == proposal.text && $0.proposal.points == proposal.points }) {
             throw Problem("The same action was proposed on a previous view. Check the app before retrying.")
         }
         let risk = try live ? Policy.check(proposal,item,in:scene) : Risk.regular

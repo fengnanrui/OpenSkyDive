@@ -27,13 +27,16 @@ enum Policy {
             throw Problem("Local policy blocked a protected action or sensitive value.")
         }
         let serious = label.range(of: "(?i)(send|post|publish|confirm|save|delete|erase|remove|pay|buy|purchase|transfer|submit|order|share|upload|checkout|install|close|quit|trash|accept|approve|continue|allow|发送|删除|保存|付款|支付|提交|发布|购买|转账|清空|同意|确认|允许)", options: .regularExpression) != nil
-        let modifiesControl = [.handoff, .check, .uncheck, .setSlider].contains(p.operation)
+        let modifiesControl = [.handoff, .check, .uncheck, .setSlider, .openApp, .switchWindow].contains(p.operation) || p.operation.pointer
         return modifiesControl || serious || (p.operation.writesText && !c.value.isEmpty) ? .consequential : .regular
     }
 }
 
 enum ResultCheck {
     static func verified(_ review: Review, after: SceneState) -> Bool {
+        if review.proposal.operation == .switchWindow {
+            return review.scene.app == after.app && review.item.label == after.window
+        }
         guard review.scene.app == after.app,
               let field = after.controls.first(where: { $0.id == review.item.id }),
               field.identity == review.item.identity, field.path == review.item.path,

@@ -9,6 +9,7 @@ struct VisualFrame: Sendable {
     let jpeg: Data
     let bounds: CGRect
     let scope: ImageScope
+    var windowID: CGWindowID? = nil
     var image: CGImage? {
         guard let source = CGImageSourceCreateWithData(jpeg as CFData,nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source,0,nil)
@@ -55,7 +56,9 @@ enum WindowVision {
             filter = SCContentFilter(display:display,excludingApplications:tandem,exceptingWindows:[])
             area = display.frame
         }
-        return try await render(filter:filter, area:area,scope:scope)
+        var result = try await render(filter:filter, area:area,scope:scope)
+        result.windowID = window.windowID
+        return result
     }
 
     static func render(filter:SCContentFilter, area:CGRect, scope:ImageScope) async throws -> VisualFrame {
@@ -85,6 +88,68 @@ enum WindowVision {
             .filter { !Policy.sensitive($0) }.prefix(30)
         let result = String(lines.joined(separator:"\n").prefix(1200))
         guard !result.isEmpty else { throw Problem("No readable text in this window.") }
+        return result
+    }
+}
+
+/// Ground the local model in measured text boxes and prominent color regions.
+/// All positions refer to the original picture. No new capture or network call.
+struct Landmark {
+    let name: String
+    let x: Int
+    let y: Int
+    var point: [Int] { [x,y] }
+
+    static func find(in image: CGImage) -> [Landmark] {
+        let width = 120, height = 90
+        var rgba = [UInt8](repeating:0,count:width*height*4)
+        rgba.withUnsafeMutableBytes { bytes in
+            guard let c = CGContext(data:bytes.baseAddress,width:width,height:height,bitsPerComponent:8,
+                                    bytesPerRow:width*4,space:CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+            c.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+        }
+        func color(_ i:Int) -> String {
+            let r = Int(rgba[i*4]), g = Int(rgba[i*4+1]), b = Int(rgba[i*4+2])
+            let top = max(r,g,b)
+            guard top > 68, top - min(r,g,b) > 55 else { return "" }
+            if r == top {
+                if g > r*3/4 { return "yellow" }
+                if g > r*2/5 && g > b { return "orange" }
+                return b > r/2 ? "pink" : "red"
+            }
+            if g == top { return b > g*3/4 ? "cyan" : "green" }
+            if g > b*3/4 { return "cyan" }
+            return r > b/2 ? "purple" : "blue"
+        }
+        var colors = (0..<(width*height)).map(color)
+        var patches = [(Int,Landmark)]()
+        for index in colors.indices where !colors[index].isEmpty {
+            let key = colors[index]
+            var queue = [index], sumX = 0, sumY = 0, count = 0
+            colors[index] = ""
+            while let n = queue.popLast() {
+                let x = n%width, y = n/width
+                count += 1; sumX += x; sumY += y
+                for next in [n-width,n+width,n-1,n+1] where colors.indices.contains(next) &&
+                    abs(next%width-x) <= 1 && colors[next] == key {
+                    colors[next] = ""
+                    queue.append(next)
+                }
+            }
+            guard count >= 14, count < width*height*3/4 else { continue }
+            let x = (sumX*1000/count+500)/width, y = (sumY*1000/count+500)/height
+            patches.append((count,Landmark(name:key+" region",x:x,y:y)))
+        }
+        var result = patches.sorted { $0.0 > $1.0 }.prefix(14).map(\.1)
+        let ocr = VNRecognizeTextRequest()
+        ocr.recognitionLanguages = ["en-US","zh-Hans"]
+        ocr.recognitionLevel = .accurate
+        try? VNImageRequestHandler(cgImage:image).perform([ocr])
+        for box in (ocr.results ?? []).prefix(36) {
+            guard let line = box.topCandidates(1).first?.string, !Policy.sensitive(line) else { continue }
+            result.append(Landmark(name:String(line.prefix(60)),x:Int(box.boundingBox.midX*1000),y:Int((1-box.boundingBox.midY)*1000)))
+        }
         return result
     }
 }

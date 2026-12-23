@@ -43,6 +43,15 @@ final class Session: ObservableObject {
     @Published var live = false
     @Published var provider = Provider()
     @Published var target: Target?
+    @Published var navigate = false
+    @Published var appChoices = [AppChoice]()
+    @Published private(set) var reviewFrame: VisualFrame?
+    private var allowedApps = [AppChoice]()
+    private var navigationRun = false
+    var launchPath: String? {
+        guard let review, review.proposal.operation == .openApp, allowedApps.indices.contains(review.item.id - 1000) else { return nil }
+        return allowedApps[review.item.id - 1000].url.path
+    }
     @Published var destinations: [Target] = []
     @Published private(set) var stage = 0
     @Published private(set) var pixels: VisualFrame?
@@ -116,8 +125,10 @@ final class Session: ObservableObject {
             if live {
                 guard !Policy.sensitive(command) else { throw Problem("Remove sensitive information from your request.") }
                 try provider.validate()
-                guard let target else { throw Problem("Select a running app first.") }
-                let apps = [target] + destinations
+                navigationRun = navigate
+                allowedApps = navigate ? appChoices : []
+                guard target != nil || !allowedApps.isEmpty else { throw Problem("Select an app or enable app navigation.") }
+                let apps = [target].compactMap { $0 } + (navigate ? [] : destinations)
                 guard apps.count <= 4, apps.allSatisfy({ Policy.allowedApp($0.name) && $0.id > 0 && $0.id != ProcessInfo.processInfo.processIdentifier }),
                       !zip(apps,apps.dropFirst()).contains(where: { $0.id == $1.id }) else {
                     throw Problem("Use up to four stages with distinct adjacent, allowed applications.")
@@ -179,14 +190,29 @@ final class Session: ObservableObject {
         }
     }
 
-    func share(_ id: UUID, excluding omitted: Set<Int> = [], includePixels: Bool = false) {
+    func share(_ id: UUID, excluding omitted: Set<Int> = [], includePixels: Bool = false, pointer: Bool = false) {
         guard phase == .sharing, shareID == id, let scene, !readingImage else { return }
         guard pixels == nil || (includePixels && omitted.isEmpty) else {
             visionError = "Unchecking a control cannot hide its pixels. Remove the image or include all controls and confirm the picture."
             return
         }
+        guard !pointer || (includePixels && pixels?.scope == .window && nextTarget == nil) else {
+            visionError = "Pointer planning requires a single-window image at the action stage."
+            return
+        }
         log("network", "Approved this observation", connection.destination)
-        proceed(using: scene, visual: visualText, omitted: omitted, image:pixels)
+        proceed(using: scene, visual: visualText, omitted: omitted, image:pixels, pointer:pointer)
+    }
+
+    func adjustPointer(_ id: UUID, points: [Int]) -> Bool {
+        guard phase == .reviewing, let review, review.id == id, let frame = reviewFrame else { return false }
+        var change = review.proposal
+        change.points = points
+        guard let item = try? change.validate(in:review.scene,image:frame),
+              let adjusted = try? runtime.review(change,item:item,scene:review.scene,live:true) else { return false }
+        self.review = adjusted
+        log("scope","Updated pointer path",points.description)
+        return true
     }
 
     func approve(_ id: UUID, confirmed: Bool = false) {
@@ -243,6 +269,7 @@ final class Session: ObservableObject {
         visionError = nil
         readingImage = false
         review = nil
+        reviewFrame = nil
         scene = nil
     }
 
@@ -255,6 +282,8 @@ final class Session: ObservableObject {
         connection = Provider()
         activeTarget = nil
         route = []
+        allowedApps = []
+        navigationRun = false
         stage = 0
         practice = nil
         request = ""
@@ -288,13 +317,35 @@ final class Session: ObservableObject {
         log("arrow.triangle.swap","Switched to " + destination.name,approved.proposal.text ?? "")
     }
 
+    private func navigationScene(_ base: SceneState?) -> SceneState {
+        let controls = allowedApps.enumerated().compactMap { index,app in
+            app.running.contains(where:{ $0.processIdentifier == selected?.id }) ? nil : app.control(index:index)
+        }
+        return SceneState(app:base?.app ?? "App chooser", window:base?.window ?? "Allowed applications",
+                          controls:controls + (base?.controls ?? []),truncated:base?.truncated ?? false)
+    }
+
+    private func openApp(_ approved: Review) async throws {
+        let index = approved.item.id - 1000
+        guard navigationRun, allowedApps.indices.contains(index), approved.item == allowedApps[index].control(index:index)
+        else { throw Problem("This app is outside the approved list.") }
+        if let selected {
+            let current = try await desktop.observe(selected,run:run)
+            guard current == approved.scene.withoutApps else { throw Problem("Source changed. Check it before opening another app.") }
+        }
+        let destination = try await allowedApps[index].open()
+        activeTarget = destination
+        route = [destination]
+        log("macwindow","Activated " + destination.name,"PID " + String(destination.id))
+    }
+
     // Retry only reads, never replay an ambiguous write.
     private func observeSettled(_ target: Target) async throws -> SceneState {
         for attempt in 0...2 {
             try Task.checkCancellation()
             do {
                 let view = try await desktop.observe(target, run: run)
-                if runtime.pending?.scene != view || attempt == 2 { return view }
+                if runtime.pending?.scene.withoutApps != view || attempt == 2 { return view }
             } catch is TemporaryRead {
                 if attempt == 2 { throw Problem("No accessible window after three attempts.") }
             }
@@ -303,7 +354,8 @@ final class Session: ObservableObject {
         throw Problem("Observation failed.")
     }
 
-    private func proceed(using shared: SceneState? = nil, visual: String? = nil, omitted: Set<Int> = [], image: VisualFrame? = nil, applying approved: Review? = nil) {
+    private func proceed(using shared: SceneState? = nil, visual: String? = nil, omitted: Set<Int> = [], image: VisualFrame? = nil, pointer: Bool = false, applying approved: Review? = nil) {
+        let approvedFrame = reviewFrame
         interrupt()
         let token = revision
         phase = approved != nil ? .applying : (shared != nil ? .planning : .observing)
@@ -314,13 +366,18 @@ final class Session: ObservableObject {
                     try Task.checkCancellation()
                     if change.operation == .handoff {
                         try await switchStage(approved)
+                    } else if change.operation == .openApp {
+                        try await openApp(approved)
+                    } else if change.operation.pointer {
+                        guard let selected, let approvedFrame, let native = desktop as? Desktop else { throw Problem("Missing pointer approval.") }
+                        try await native.gesture(approved,frame:approvedFrame,target:selected,run:run)
                     } else if let selected {
-                        try await desktop.apply(change, target: selected, run: run, expected: approved.scene)
+                        try await desktop.apply(change, target: selected, run: run, expected: approved.scene.withoutApps)
                     } else { note = try note.applying(change) }
                     // Record acceptance even if Pause arrived while macOS was doing the work.
                     steps += 1
                     if change.operation != .handoff {
-                        runtime.record(approved)
+                        runtime.record(approved,activated:change.operation == .openApp ? selected : nil)
                         log("cursorarrow.click", selected == nil ? "Updated practice note" : "Accepted · awaiting verification", approved.label)
                     }
                     if idleAfterApply != nil { settleInterruption(); return }
@@ -332,14 +389,17 @@ final class Session: ObservableObject {
                 if let shared { snapshot = shared }
                 else {
                     if let selected {
-                        snapshot = try await observeSettled(selected)
-                    }
-                    else {
+                        if navigationRun, let native = desktop as? Desktop { await native.allowWindows(run) }
+                        let base = try await observeSettled(selected)
+                        snapshot = navigationRun ? navigationScene(base) : base
+                    } else if navigationRun {
+                        snapshot = navigationScene(nil)
+                    } else {
                         try await Task.sleep(nanoseconds: delay / 2)
                         snapshot = note.scene
                     }
                     try Task.checkCancellation()
-                    if let result = runtime.reconcile(snapshot,request:request) {
+                    if let result = runtime.reconcile(snapshot,request:request,observed:selected) {
                         log(result.verified ? "checkmark.circle" : "eye",result.message)
                         if selected != nil && result.uncertainWrite {
                             log("exclamationmark.triangle","Check the target before retrying", "Could not confirm the approved change on the original control.")
@@ -360,7 +420,7 @@ final class Session: ObservableObject {
                     scene = snapshot
                     log("eye", "Observed \(snapshot.window.isEmpty ? snapshot.app : snapshot.window)",
                         "\(snapshot.controls.count) controls" + (snapshot.truncated ? " · Partial view" : ""))
-                    if selected != nil {
+                    if selected != nil || navigationRun {
                         guard calls < Self.callLimit else { throw Problem("Model call limit reached.") }
                         shareID = UUID()
                         phase = .sharing
@@ -375,12 +435,13 @@ final class Session: ObservableObject {
                 } else {
                     guard calls < Self.callLimit else { throw Problem("Model call limit reached.") }
                     calls += 1
-                    let input = runtime.input(request:request,snapshot:snapshot,plan:goalPlan,visual:visual,omitted:omitted,next:nextTarget,image:image)
+                    var input = runtime.input(request:request,snapshot:snapshot,plan:goalPlan,visual:visual,omitted:omitted,next:nextTarget,image:image)
+                    input.allowPointer = pointer ? true : nil
                     proposal = try await plan(input, connection)
                 }
                 try Task.checkCancellation()
-                guard let item = try proposal.validate(in: snapshot,next:nextTarget) else {
-                    log("text.bubble", selected == nil ? "Checked the note" : "Model response", proposal.summary)
+                guard let item = try proposal.validate(in: snapshot,next:nextTarget,image:pointer ? image : nil) else {
+                    log("text.bubble", practice != nil ? "Checked the note" : "Model response", proposal.summary)
                     finish(ResultCheck.end(proposal, practice: practice != nil))
                     return
                 }
@@ -394,7 +455,8 @@ final class Session: ObservableObject {
                     finish(.unverified)
                     return
                 }
-                review = try runtime.review(proposal,item:item,scene:snapshot,live:selected != nil)
+                review = try runtime.review(proposal,item:item,scene:snapshot,live:practice == nil)
+                reviewFrame = proposal.operation.pointer ? image : nil
                 phase = .reviewing
             } catch {
                 guard token == revision else { return }

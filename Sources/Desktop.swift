@@ -50,10 +50,13 @@ actor Desktop: WindowDriver {
         let scene: SceneState
         let elements: [Int: AXUIElement]
     }
+    private var navigating = Set<UUID>()
+    func allowWindows(_ run: UUID) { navigating.insert(run) }
+
     private var snapshots: [UUID: [Target: Capture]] = [:]
 
     func observe(_ target: Target, run: UUID) throws -> SceneState {
-        let capture = try read(target,matching:snapshots[run]?[target])
+        let capture = try read(target,matching:snapshots[run]?[target],windows:navigating.contains(run))
         if let old = snapshots[run]?[target], !CFEqual(old.window, capture.window) {
             throw Problem("The selected window changed. Start a new request to use it.")
         }
@@ -62,7 +65,7 @@ actor Desktop: WindowDriver {
         return capture.scene
     }
 
-    func forget(_ run: UUID) { snapshots.removeValue(forKey: run) }
+    func forget(_ run: UUID) { snapshots.removeValue(forKey: run); navigating.remove(run) }
 
     func apply(_ proposal: Proposal, target: Target, run: UUID, expected: SceneState) async throws {
         guard let item = try proposal.validate(in: expected),
@@ -70,7 +73,7 @@ actor Desktop: WindowDriver {
               let original = before.elements[item.id] else { throw Problem("This review expired.") }
         _ = try Policy.check(proposal, item, in: expected)
         let fresh: Capture
-        do { fresh = try read(target,matching:before) }
+        do { fresh = try read(target,matching:before,windows:navigating.contains(run)) }
         catch is TemporaryRead { throw Problem("Cannot verify the target. Nothing dispatched.") }
         guard fresh.scene == expected, CFEqual(before.window, fresh.window),
               let element = fresh.elements[item.id], CFEqual(original, element) else {
@@ -79,6 +82,29 @@ actor Desktop: WindowDriver {
         try Task.checkCancellation()
         let result: AXError
         switch proposal.operation {
+        case .switchWindow:
+            guard navigating.contains(run) else { throw Problem("Window navigation is off.") }
+            let app = AXUIElementCreateApplication(target.id)
+            try bringForward(app)
+            guard string(element,kAXTitleAttribute) == item.label,
+                  AXUIElementPerformAction(element,kAXRaiseAction as CFString) == .success else {
+                throw Problem("Could not raise the selected window.")
+            }
+            if writable(element,kAXMainAttribute) {
+                _ = AXUIElementSetAttributeValue(element,kAXMainAttribute as CFString,kCFBooleanTrue)
+            }
+            for _ in 0..<20 {
+                if let active = attribute(app,kAXFocusedWindowAttribute), CFEqual(active,element),
+                   attribute(app,kAXFrontmostAttribute) as? Bool == true {
+                    let arrived = try read(target,matching:nil,windows:true)
+                    guard CFEqual(arrived.window,element) else { break }
+                    snapshots[run]?[target] = arrived
+                    return
+                }
+                if Task.isCancelled { break }
+                try? await Task.sleep(for:.milliseconds(50))
+            }
+            throw Problem("Window switch not confirmed. Check the app.")
         case .press, .check, .uncheck: result = AXUIElementPerformAction(element, kAXPressAction as CFString)
         case .focus:
             result = AXUIElementSetAttributeValue(element,kAXFocusedAttribute as CFString,kCFBooleanTrue)
@@ -189,7 +215,7 @@ actor Desktop: WindowDriver {
         return AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success && settable.boolValue
     }
 
-    private func read(_ target: Target, matching prior: Capture?) throws -> Capture {
+    private func read(_ target: Target, matching prior: Capture?, windows: Bool) throws -> Capture {
         guard Access.granted else { throw Problem("Accessibility access is required. Open Setup to review permissions.") }
         guard let running = NSRunningApplication(processIdentifier: target.id),
               !running.isTerminated, running.launchDate == target.launched,
@@ -280,10 +306,109 @@ actor Desktop: WindowDriver {
                 }
             }
         }
+        if windows, let others = attribute(app,kAXWindowsAttribute) as? [AXUIElement] {
+            for (index,other) in others.prefix(24).enumerated() where !CFEqual(window,other) {
+                let name = string(other,kAXTitleAttribute)
+                var owner: pid_t = 0
+                guard AXUIElementGetPid(other,&owner) == .success, owner == target.id,
+                      !name.isEmpty, name.count <= 160, !Policy.sensitive(name),
+                      attribute(other,kAXMinimizedAttribute) as? Bool == false else { continue }
+                let id = 200 + index
+                controls.append(Control(id:id,role:"Other window",label:name,value:"",press:false,replace:false,
+                                        frame:bounds(other),switchWindow:true))
+                elements[id] = other
+            }
+        }
         // An app with an AX window but no readable children can still be interpreted visually.
         controls.append(Control(id:0,role:"Application",label:target.name,value:"Bring to front",press:false,replace:false,navigation:true))
         elements[0] = window
         return Capture(window: window, scene: SceneState(app: target.name, window: title, controls: controls,
                                                         truncated: truncated), elements: elements)
+    }
+}
+
+extension Desktop {
+    private func bringForward(_ app: AXUIElement) throws {
+        try Task.checkCancellation()
+        AXUIElementSetMessagingTimeout(app,0.3)
+        if attribute(app,kAXFrontmostAttribute) as? Bool != true {
+            guard AXUIElementSetAttributeValue(app,kAXFrontmostAttribute as CFString,kCFBooleanTrue) == .success else {
+                throw Problem("Cannot bring the selected app forward.")
+            }
+        }
+    }
+
+    func gesture(_ review: Review, frame: VisualFrame, target: Target, run: UUID) async throws {
+        let action = review.proposal
+        let expected = review.scene.withoutApps
+        guard action.operation.pointer, review.risk == .consequential,
+              try action.validate(in:expected,image:frame) == review.item,
+              let before = snapshots[run]?[target], before.scene == expected,
+              let rect = bounds(before.window), rect.equalTo(frame.bounds.integral),
+              !Policy.sensitive(expected.window) else { throw Problem("Expired or inconsistent window picture.") }
+        let path = try PointerPath(action,frame:frame)
+        let app = AXUIElementCreateApplication(target.id)
+        let initial = try read(target,matching:before,windows:navigating.contains(run))
+        guard CFEqual(initial.window,before.window), initial.scene == expected else {
+            throw Problem("The window changed during review.")
+        }
+        // A frontmost application may still have a normal window behind our approval UI.
+        // Raise the exact reviewed window, never click through the covering surface.
+        try await MainActor.run {
+            try Task.checkCancellation()
+            guard let destination = NSRunningApplication(processIdentifier:target.id),
+                  destination.launchDate == target.launched else { throw Problem("The target restarted.") }
+            if Bundle.main.bundleIdentifier == "local.tandem.mac" {
+                NSApp.yieldActivation(to:destination)
+                for window in NSApp.windows where window.isVisible && window.level == .normal && !(window is NSPanel) {
+                    window.orderBack(nil)
+                }
+            }
+        }
+        try bringForward(app)
+        try Task.checkCancellation()
+        _ = AXUIElementPerformAction(before.window,kAXRaiseAction as CFString)
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system,0.25)
+        func hitTarget(_ point: CGPoint) -> AXUIElement? {
+            guard attribute(app,kAXFrontmostAttribute) as? Bool == true,
+                  let focused = attribute(app,kAXFocusedWindowAttribute), CFEqual(focused,before.window),
+                  bounds(before.window) == rect else { return nil }
+            var hit: AXUIElement?
+            var pid: pid_t = 0
+            guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success,
+                  let hit, AXUIElementGetPid(hit,&pid) == .success, pid == target.id,
+                  CFEqual(hit,before.window) || attribute(hit,kAXWindowAttribute).map({ CFEqual($0,before.window) }) == true
+            else { return nil }
+            return hit
+        }
+        // App activation and WindowServer hit testing settle independently.
+        // Only wait on reads before capture. Never retry a mouse action.
+        var consecutive = 0
+        for _ in 0..<12 {
+            try await Task.sleep(for:.milliseconds(80))
+            consecutive = path.points.allSatisfy({ hitTarget($0) != nil }) ? consecutive + 1 : 0
+            if consecutive == 2 { break }
+        }
+        guard consecutive == 2 else { throw Problem("Cannot confirm an unobstructed target in the foreground.") }
+        func check(_ point: CGPoint) throws {
+            guard let hit = hitTarget(point) else { throw Problem("Pointer target changed or was covered.") }
+            let role = string(hit,kAXRoleAttribute)
+            let label = string(hit,kAXTitleAttribute) + " " + string(hit,kAXDescriptionAttribute)
+            guard !role.isEmpty, !ControlPolicy.protected(role:role,subrole:""), safeToRead(hit,role:role),
+                  !Policy.sensitive(label), !Policy.sensitive(string(hit,kAXValueAttribute)),
+                  ![kAXSheetRole,kAXMenuRole,kAXMenuItemRole,kAXMenuBarRole].contains(role),
+                  !Policy.sensitive(string(before.window,kAXTitleAttribute)) else {
+                throw Problem("Protected pointer target.")
+            }
+            let item = Control(id:-3,role:role,label:label,value:"",press:false,replace:false)
+            _ = try Policy.check(action,item,in:expected)
+        }
+        try path.points.forEach(check)
+        try await path.position()
+        let current = try await WindowVision.capture(target:target,scene:expected,scope:.window)
+        try path.recheck(frame,current)
+        try path.points.forEach(check)
+        try await path.send(action.operation,check:check)
     }
 }

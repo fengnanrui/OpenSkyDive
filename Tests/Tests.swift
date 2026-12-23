@@ -303,7 +303,27 @@ struct Tests {
         let packet = try PlannerAPI.request(for:visual,provider:provider)
         try check(!String(decoding:raw,as:UTF8.self).contains("jpeg") &&
                  String(decoding:packet.httpBody!,as:UTF8.self).contains("image_url"), "only explicit multimodal request embeds image")
+        let windowImage = VisualFrame(jpeg:sample,bounds:bounds,scope:.window,windowID:77)
+        let click = Proposal(operation:.click,summary:"Test point",points:[250,500])
+        let mouse = try click.validate(in:scene,image:windowImage)!
+        let riskPointer = try Policy.check(click,mouse,in:scene)
+        try check(riskPointer == .consequential,"pointer needs explicit confirmation")
+        let path = try PointerPath(click,frame:windowImage)
+        try check(path.points == [CGPoint(x:300,y:400)],"normalize against actual window origin and size")
+        try check(rejects { _ = try click.validate(in:scene) } && rejects { _ = try click.validate(in:scene,image:img) },
+                  "no pointer without an approved identified window")
+        try check([[-1,200],[500,1001],[400,10],[250],[100,100,200,200]].allSatisfy { coord in
+            rejects { _ = try Proposal(operation:.click,summary:"bad",points:coord).validate(in:scene,image:windowImage) }
+        },"reject outside window, title bar and malformed click")
+        try check(rejects { _ = try Proposal(operation:.drag,summary:"bad",points:[200,200,200,200]).validate(in:scene,image:windowImage) },
+                  "reject empty drag")
+        try check(rejects { _ = try Proposal(operation:.openApp,target:1,summary:"bad").validate(in:scene) }
+                  && rejects { _ = try Proposal(operation:.switchWindow,target:2,summary:"bad").validate(in:scene) },
+                  "app and window actions require explicit navigation choices")
+        try check(rejects { _ = try Proposal(operation:.replace,target:1,text:"A",summary:"bad",points:[100,100]).validate(in:scene,image:windowImage) },
+                  "no smuggled coordinates on a field write")
         visual.image = VisualFrame(jpeg:sample,bounds:bounds,scope:.display)
+        try check(rejects { _ = try click.validate(in:scene,image:visual.image) },"no full display pointer actions")
         try check(rejects { _ = try PlannerAPI.request(for:visual,provider:provider) },"no full-display network upload")
     }
 }

@@ -34,6 +34,7 @@ struct Workspace: View {
         }.background(Color.canvas).tint(.sea).frame(minWidth: 950, minHeight: 670)
             .sheet(isPresented: $setup) { Setup(session: session, voice: voice) }
             .onChange(of: voice.transcript) { _, words in session.draft = prefix + words }
+            .onChange(of:session.activeTarget) { _,_ in omitted.removeAll() }
             .onChange(of:session.stage) { _,_ in omitted.removeAll() }
             .onChange(of: session.phase) { _,phase in if !phase.active { omitted.removeAll() } }
             .onReceive(NotificationCenter.default.publisher(for:.tandemStopVoice)) { _ in voice.stop() }
@@ -192,7 +193,7 @@ struct Workspace: View {
                         .disabled(voice.listening || session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }.padding(15).panel(radius: 17).shadow(color: .black.opacity(0.04), radius: 8, y: 3)
-            Text(session.live ? "Inspect reads the selected window locally first." : "Demo uses simple commands. Nothing leaves this Mac.")
+            Text(session.live ? (session.navigate && session.target == nil ? "Inspect previews the app list. Opening an app needs approval." : "Inspect reads the selected window locally first.") : "Demo uses simple commands. Nothing leaves this Mac.")
                 .font(.callout).foregroundStyle(.secondary)
         }.padding(.horizontal, 26).padding(.bottom, 20)
     }

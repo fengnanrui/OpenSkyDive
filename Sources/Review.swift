@@ -4,6 +4,7 @@ struct Decision: View {
     @ObservedObject var session: Session
     let review: Review
     @State private var confirmed = false
+    @State private var editing = false
     @State private var armed = false
 
     var body: some View {
@@ -17,13 +18,30 @@ struct Decision: View {
                         .help("Outline the last observed position for two seconds")
                 }
             }
+            if let frame = session.reviewFrame, let image = frame.image, let points = review.proposal.points {
+                HStack {
+                    PointerMap(image:image,points:points).frame(width:220,height:116)
+                    VStack(alignment:.leading) {
+                        Text("This moves the real pointer. Keep the mouse still.")
+                        Button("Inspect or adjust…") { editing = true }
+                    }
+                }
+                .sheet(isPresented:$editing) {
+                    PointerEditor(image:image,points:points) { newPoints in
+                        let updated = session.adjustPointer(review.id,points:newPoints)
+                        if updated { editing = false }
+                        return updated
+                    }
+                }
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
                     Text(review.scene.app + "  /  " + review.scene.window).foregroundStyle(.secondary)
                     Text(review.label).font(.title3.bold())
                     Text("Control · " + review.item.role)
+                    if let path = session.launchPath { Text(path).font(.caption.monospaced()) }
                     if review.item.replace || !review.item.value.isEmpty {
-                        value(review.proposal.operation == .handoff ? "Destination process" : "Current value", review.item.value)
+                        value(review.proposal.operation == .handoff ? "Destination process" : (review.proposal.operation.pointer ? "Path in thousandths" : "Current value"), review.item.value)
                     }
                     if let replacement = review.proposal.finalValue(for:review.item) { value(review.proposal.operation == .handoff ? "Carry to next app · no typing yet" : "New value", replacement) }
                     if let path = review.item.path {
@@ -72,6 +90,7 @@ struct SharePreview: View {
     @Binding var omitted: Set<Int>
     @State private var armed = false
     @State private var includePixels = false
+    @State private var pointer = false
     @State private var zoom = false
     @State private var originalSize = false
 
@@ -106,8 +125,11 @@ struct SharePreview: View {
                     }
                 }.padding().frame(width:780,height:500)
             }
+            if frame.scope == .window && session.nextTarget == nil {
+                Toggle("Plan a mouse click, drag or scroll from this image",isOn:$pointer).disabled(!armed)
+            }
             if !omitted.isEmpty { Text("Remove the image before excluding controls.").foregroundStyle(.orange) }
-        } else {
+        } else if session.activeTarget != nil {
             HStack {
                 if session.readingImage { ProgressView().controlSize(.small); Text("Capturing…") }
                 else if session.visualText != nil { Button("Remove OCR") { session.readWindow(id) } }
@@ -152,7 +174,7 @@ struct SharePreview: View {
             }.frame(maxHeight: 180).panel()
             HStack {
                 Button("Decline & stop") { session.stop(rejected: true) }
-                Button(session.provider.local ? "Plan locally" : "Share & plan") { session.share(id, excluding: omitted, includePixels:includePixels) }.buttonStyle(Solid()).disabled(!armed || session.readingImage || (session.pixels != nil && (!includePixels || !omitted.isEmpty)))
+                Button(session.provider.local ? "Plan locally" : "Share & plan") { session.share(id, excluding: omitted, includePixels:includePixels, pointer:pointer) }.buttonStyle(Solid()).disabled(!armed || session.readingImage || (session.pixels != nil && (!includePixels || !omitted.isEmpty)))
                 Spacer()
             }
         }.padding(18).panel(Color.wash)
@@ -160,5 +182,61 @@ struct SharePreview: View {
             do { try await Task.sleep(for: .seconds(max(0.45, NSEvent.doubleClickInterval))) } catch { return }
             armed = true
         }
+    }
+}
+
+private struct PointerMap: View {
+    let image: CGImage
+    let points: [Int]
+    var body: some View {
+        Image(decorative:image,scale:1).resizable().scaledToFit()
+            .overlay {
+                GeometryReader { geo in
+                    let positions = stride(from:0,to:points.count,by:2).map { i in
+                        CGPoint(x:geo.size.width*CGFloat(points[i])/1000,y:geo.size.height*CGFloat(points[i+1])/1000)
+                    }
+                    if positions.count == 2 {
+                        Path { path in path.addLines(positions) }.stroke(Color.orange,style:StrokeStyle(lineWidth:3,dash:[6,4]))
+                    }
+                    ForEach(positions.indices,id:\.self) { i in
+                        Circle().strokeBorder(i == 0 ? Color.orange : Color.green,lineWidth:3)
+                            .background(Circle().stroke(Color.black,lineWidth:1))
+                            .frame(width:19,height:19).position(positions[i])
+                    }
+                }
+            }
+    }
+}
+
+private struct PointerEditor: View {
+    let image: CGImage
+    @State var points: [Int]
+    var save: ([Int]) -> Bool
+    @State private var invalid = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack {
+            Text(points.count == 4 ? "Drag from the orange start to the green destination to redraw." : "Click the desired point to adjust.")
+            PointerMap(image:image,points:points)
+                .overlay {
+                    GeometryReader { geo in
+                        Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onEnded { value in
+                            func pair(_ p:CGPoint) -> [Int] {
+                                [Int((1000*p.x/geo.size.width).rounded()),Int((1000*p.y/geo.size.height).rounded())]
+                            }
+                            let raw = points.count == 4 ? pair(value.startLocation) + pair(value.location) : pair(value.location)
+                            if raw.allSatisfy({ (0...1000).contains($0) }) { points = raw }
+                        })
+                    }
+                }
+            HStack {
+                Text(points.description).monospacedDigit()
+                Spacer()
+                Button("Cancel") { dismiss() }
+                if invalid { Text("Choose a new path within the window content.").foregroundStyle(.orange) }
+                Button("Review path") { invalid = !save(points) }
+            }
+        }.padding(20).frame(width:800,height:540)
     }
 }

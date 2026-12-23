@@ -4,8 +4,8 @@ cd "$(dirname "$0")"
 source ./env.sh
 mkdir -p .build/flows
 if [[ ${1:-} == display ]]; then
-    swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime}.swift Tests/{WorkApps,Display}.swift -o .build/flows/display
+    swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer}.swift Tests/{WorkApps,Display}.swift -o .build/flows/display
     exec .build/flows/display
 fi
-swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime}.swift Tests/{WorkApps,Flows}.swift -o .build/flows/flows
+swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer}.swift Tests/{WorkApps,Flows}.swift -o .build/flows/flows
 .build/flows/flows "$@"

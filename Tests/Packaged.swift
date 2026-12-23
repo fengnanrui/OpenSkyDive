@@ -8,8 +8,10 @@ func attr(_ node:AXUIElement,_ name:String)->AnyObject? {
     return val
 }
 let labPID = pid_t(CommandLine.arguments[2])!
-let cross = CommandLine.arguments.count == 4
+let pointer = CommandLine.arguments.last == "pointer"
+let cross = CommandLine.arguments.count == 4 && !pointer
 guard let lab = NSRunningApplication(processIdentifier:labPID),
+      pointer ? lab.executableURL?.path == FileManager.default.currentDirectoryPath + "/.build/pilot/CanvasTrial.app/Contents/MacOS/CanvasTrial" :
       cross ? lab.bundleIdentifier == "com.apple.Preview" :
           lab.executableURL?.path == FileManager.default.currentDirectoryPath + "/.build/check/Lab" else {exit(2)}
 let sourceName = lab.localizedName! + " · " + String(labPID)
@@ -67,13 +69,38 @@ if cross {
     print("PASS selected isolated Preview and TextEdit")
 }
 let field = wait(w,"AXTextField","")
-let request = cross ? "Read the bar chart. Pass the name of the region with the tallest bar to the next app, then write that name alone in the document." : "Replace the Title field with just the word Orchid."
+let request = pointer ? "Click the red circle." : cross ? "Read the bar chart. Pass the name of the region with the tallest bar to the next app, then write that name alone in the document." : "Replace the Title field with just the word Orchid."
 _ = AXUIElementSetAttributeValue(field,kAXFocusedAttribute as CFString,kCFBooleanTrue)
 guard AXUIElementSetAttributeValue(field,kAXValueAttribute as CFString,request as CFString) == .success else {exit(6)}
 Thread.sleep(forTimeInterval:0.5)
 press(wait(w,"AXButton","Inspect"))
 let plan = wait(w,"AXButton","Plan locally")
 Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.5)
+if pointer {
+    _ = wait(w,"AXStaticText","Color Board")
+    press(wait(w,"AXButton","Window image"))
+    let pixels = wait(w,"AXCheckBox","Use every visible pixel")
+    Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.45)
+    press(pixels)
+    press(wait(w,"AXCheckBox","Plan a mouse"))
+    press(wait(w,"AXButton","Plan locally"))
+    let approval = wait(w,"AXCheckBox","I checked",seconds:90)
+    _ = wait(w,"AXButton","Inspect or adjust")
+    let match = wait(w,"AXStaticText","[2")
+    guard label(match).range(of:#"\[2[0-9][0-9], 5[0-9][0-9]\]"#,options:.regularExpression) != nil else {
+        print("Unexpected location",label(match))
+        exit(16)
+    }
+    Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.35)
+    press(approval)
+    press(wait(w,"AXButton","Approve click"))
+    let board = AXUIElementCreateApplication(labPID)
+    _ = wait(w,"AXButton","Plan locally",seconds:10)
+    _ = wait(board,"AXStaticText","Red selected",seconds:5)
+    press(wait(w,"AXButton","Stop"))
+    print("PASS packaged screenshot consent, local model, pointer preview, approval, real custom view click and stop")
+    exit(0)
+}
 if cross {
     _ = wait(w,"AXStaticText","TandemTrial-board0.png")
     press(wait(w,"AXButton","Window image"))
