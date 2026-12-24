@@ -39,7 +39,8 @@ let scroll = NSScrollView(frame:NSRect(x:24,y:10,width:380,height:120))
 scroll.hasVerticalScroller = true
 scroll.autohidesScrollers = false
 let list = NSTextView(frame: NSRect(x:0,y:0,width:350,height:1500))
-list.string = (0..<60).map { "Entry \($0)" }.joined(separator:"\n")
+let entryCount = CommandLine.arguments.contains("--short") ? 15 : 60
+list.string = (0..<entryCount).map { "Entry \($0)" }.joined(separator:"\n")
 list.isEditable = false
 scroll.documentView = list
 box.addSubview(scroll)

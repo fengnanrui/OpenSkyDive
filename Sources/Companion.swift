@@ -11,6 +11,7 @@ final class Companion {
     let conversation = Conversation()
     private var quick = false
     private var reveal: (() -> Void)?
+    var quickEntry: (() -> Void)?
     private weak var session: Session?
     private let signature: OSType = 0x544E444D
 
@@ -44,6 +45,7 @@ final class Companion {
     func invoke(_ id: UInt32) {
         if id == 1 { reveal?() }
         if id == 3 {
+            if let quickEntry { quickEntry(); return }
             guard session?.live == true else { reveal?(); return }
             quick = true
             update()
@@ -97,10 +99,7 @@ final class Companion {
             NotificationCenter.default.post(name:.tandemFocusReply,object:nil)
         } else if #available(macOS 26,*), session.provider.local {
             panel.makeFirstResponder(nil)
-            Task { [weak self,weak panel] in
-                guard let self, self.status === panel, panel?.isVisible == true else { return }
-                await self.conversation.connect(session)
-            }
+            conversation.begin(session)
         } else {
             conversation.talk(session)
         }
@@ -154,22 +153,46 @@ private final class ReplyPanel: NSPanel {
     @Published private(set) var audio: Duplex?
     @Published private(set) var ready = false
     private var deadline: Task<Void,Never>?
-    private var settle: Task<Void,Never>?
+    private var awaitingCommand = false
+    private var lastWasFinal = false
+    private var commands = false
+    private var startingDraft = ""
+    private var inputBaseline: DesktopActivity?
     private var reuseGrant = false
     private var heardRevision: UUID?
     private var previousCue = ""
     private var collected = ""
     private var hearing = false
 
-    @available(macOS 26,*)
-    func connect(_ session:Session, offline:AVAudioFormat? = nil) async {
+    private func prepare(_ session:Session, commands:Bool) -> Duplex? {
         guard audio == nil, !voice.listening, session.live, session.provider.local,
-              !session.browser.manual, composer?.listening != true else { return }
-        guard reply.isEmpty else { issue = "Finish or clear the current reply first."; return }
+              !session.browser.manual, composer?.listening != true else { return nil }
+        guard reply.isEmpty else { issue = "Finish or clear the current reply first."; return nil }
         silence()
         issue = ""
+        self.commands = commands
         let duplex = Duplex()
         audio = duplex
+        return duplex
+    }
+
+    // Reserve the stream before yielding so hide, mute and sleep can cancel
+    // even if the task has not yet reached the audio engine.
+    @available(macOS 26,*)
+    func begin(_ session:Session, commands:Bool = false) {
+        guard let duplex = prepare(session,commands:commands) else { return }
+        Task { await start(duplex, session:session, offline:nil) }
+    }
+
+    @available(macOS 26,*)
+    func connect(_ session:Session, offline:AVAudioFormat, commands:Bool = false) async {
+        guard let duplex = prepare(session,commands:commands) else { return }
+        await start(duplex, session:session, offline:offline)
+    }
+
+    @available(macOS 26,*)
+    private func start(_ duplex:Duplex, session:Session, offline:AVAudioFormat?) async {
+        guard audio === duplex else { return }
         duplex.onFault = { [weak self,weak duplex,weak session] reason in
             guard let self, let duplex, self.audio === duplex else { return }
             if self.ready { session?.pause() }
@@ -179,6 +202,10 @@ private final class ReplyPanel: NSPanel {
         duplex.onWords = { [weak self,weak session,weak duplex] text,final in
             guard let self, let session, let duplex, self.audio === duplex else { return }
             self.heard(text,final:final,session:session)
+        }
+        duplex.onTurnEnd = { [weak self,weak session,weak duplex] in
+            guard let self, let session, let duplex, self.audio === duplex else { return }
+            self.finishTurn(session)
         }
         do {
             try await duplex.start(locale:voice.locale,offline:offline)
@@ -201,15 +228,29 @@ private final class ReplyPanel: NSPanel {
 
     func disconnect() {
         deadline?.cancel()
-        settle?.cancel()
         audio?.stop()
         audio = nil
         ready = false
         hearing = false
         heardRevision = nil
+        inputBaseline = nil
+        startingDraft = ""
+        awaitingCommand = false
+        lastWasFinal = false
+        commands = false
         reuseGrant = false
         collected = ""
         previousCue = ""
+    }
+
+    func muteForTyping(_ session:Session) {
+        let words = reply.trimmingCharacters(in:.whitespacesAndNewlines)
+        if hearing && awaitingCommand && !session.phase.active && session.draft == startingDraft,
+           !words.isEmpty, !Policy.sensitive(words) {
+            session.draft = startingDraft.isEmpty ? words : startingDraft + " " + words
+        }
+        if session.phase == .paused { disconnect(); silence() }
+        else { close() }
     }
 
     func progress(_ session:Session) {
@@ -225,6 +266,10 @@ private final class ReplyPanel: NSPanel {
             } else { cue = (zh ? "请核对下一步。" : "Review in Tandem. ") + session.caption }
         case .sharing: cue = zh ? "请确认我可以查看的内容。" : "Check what I can see in Tandem."
         case .paused: cue = session.question.isEmpty ? (zh ? "已暂停。" : "Paused.") : session.question
+        case .finished, .unverified, .delivered:
+            guard commands, !session.answer.isEmpty, session.answer.count <= 240,
+                  !Policy.sensitive(session.answer) else { return }
+            cue = session.answer
         case .planning where session.automatic && session.steps % 5 == 0:
             if zh { cue = session.steps == 0 ? "正在本机处理。" : "已完成\(session.steps)步。" }
             else { cue = session.steps == 0 ? "Working locally." : "Completed \(session.steps) steps." }
@@ -233,44 +278,76 @@ private final class ReplyPanel: NSPanel {
         if previousCue != cue { previousCue = cue; audio.speak(cue) }
     }
 
+    static func normalized(_ text:String) -> String {
+        text.lowercased().components(separatedBy:.punctuationCharacters.union(.whitespacesAndNewlines))
+            .filter { !$0.isEmpty }.joined(separator:" ")
+    }
+
+    static func isStop(_ text:String) -> Bool {
+        let normalized = normalized(text)
+        let stops = ["停","停下","停止","停一下","别动","取消","结束任务","停止操作","算了","别做了","停停停",
+                     "stop","stop now","stop it","cancel","cancel that","never mind","abort"]
+        let words = normalized.split(separator:" ").map(String.init).filter { !["please","请","tandem"].contains($0) }
+        return stops.contains(words.joined(separator:" ")) ||
+            ((2...3).contains(words.count) && Set(words).count == 1 && stops.contains(words[0]))
+    }
+
     private func heard(_ text:String, final:Bool, session:Session) {
         if session.browser.manual || !session.provider.local || !session.live { close(); return }
+        // A stop may interrupt immediately. No positive action ever runs from
+        // an interim transcript, even when the recognizer pauses mid-sentence.
+        if Self.isStop(text) { session.stop(); close(); return }
         if !hearing {
             reuseGrant = session.automatic && session.phase != .applying
+            awaitingCommand = commands && !session.phase.active
+            startingDraft = session.draft
+            inputBaseline = DesktopActivity()
             hearing = true
             if session.phase.active { session.pause() }
             heardRevision = session.revision
         }
-        settle?.cancel()
-        let command = text.lowercased().trimmingCharacters(in:.punctuationCharacters.union(.whitespacesAndNewlines))
-        if ["stop","stop now","停止","结束任务"].contains(command) { session.stop(); close(); return }
         reply = collected + text
-        guard final else { return }
-        collected = reply + " "
-        settle = Task { [weak self,weak session] in
-            do { try await Task.sleep(for:.milliseconds(550)) } catch { return }
-            guard let self, let session, self.ready else { return }
-            let grant = self.reuseGrant
-            self.reuseGrant = false
-            self.hearing = false
-            self.collected = ""
-            if ["pause","wait","暂停","等等"].contains(command) {
-                self.reply = ""
-                self.progress(session)
-                return
-            }
-            guard session.phase == .paused, session.revision == self.heardRevision,
-                  session.provider.local, !session.browser.manual, !Policy.sensitive(self.reply) else { return }
-            if ["yes","ok","approve","确认","同意","好"].contains(command) {
-                self.issue = "Voice cannot approve. Recheck the action in Tandem."
-                return
-            }
-            do {
-                try session.redirect(self.reply,continueLocal:grant)
-                self.reply = ""
-                self.issue = ""
-            } catch { self.issue = error.localizedDescription }
+        lastWasFinal = final
+        if final { collected = reply + " " }
+    }
+
+    private func finishTurn(_ session:Session) {
+        guard hearing, ready else { return }
+        let words = collected.trimmingCharacters(in:.whitespacesAndNewlines)
+        let command = Self.normalized(words)
+        let grant = reuseGrant
+        hearing = false
+        reuseGrant = false
+        collected = ""
+        reply = ""
+        guard session.revision == heardRevision, session.provider.local, session.live, !session.browser.manual else { return }
+        guard lastWasFinal, !command.isEmpty, !Policy.sensitive(words) else {
+            issue = "Incomplete or private speech. Please try again."
+            return
         }
+        if Self.isStop(words) { session.stop(); close(); return }
+        if ["pause","wait","暂停","等等","等一下"].contains(command) { progress(session); return }
+        if ["yes","ok","approve","确认","同意","好","确定","执行"].contains(command) {
+            issue = "Voice cannot approve a pending action."
+            return
+        }
+        if awaitingCommand {
+            guard !session.phase.active, session.draft == startingDraft else { return }
+            guard startingDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+                // Never auto-execute fragments already sitting in the editor.
+                session.draft = startingDraft + " " + words
+                disconnect()
+                return
+            }
+            issue = ""
+            session.draft = words
+            session.start(spoken:true, since:inputBaseline)
+        } else if session.phase == .paused {
+            do {
+                try session.redirect(words,continueLocal:grant)
+                issue = ""
+            } catch { issue = error.localizedDescription }
+        } else if !commands { reply = words }
     }
 
     func speak(_ text:String, render: ((AVAudioBuffer)->Void)? = nil) {
@@ -413,7 +490,7 @@ private struct MiniControls: View {
                 HStack {
                     Button {
                         if chat.audio != nil { chat.disconnect() }
-                        else { Task { await chat.connect(session) } }
+                        else { chat.begin(session) }
                     } label: {
                         Label(chat.audio == nil ? "Live Talk" : "End Live Talk",systemImage:"waveform")
                             .foregroundStyle(chat.audio == nil ? Color.sea : .red)

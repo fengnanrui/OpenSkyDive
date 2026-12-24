@@ -21,7 +21,7 @@ import AVFoundation
             let directory = mandarin ? ".build/v5/zh" : ".build/v4"
             return try AVAudioFile(forReading:URL(fileURLWithPath:directory+"/"+name+".aiff"))
         }
-        func feed(_ name:String,_ stream:Duplex) async throws {
+        func feed(_ name:String,_ stream:Duplex, untilPartial:Bool = false) async throws {
             let file = try clip(name)
             let format = file.processingFormat
             let size = AVAudioFrameCount(format.sampleRate/25)
@@ -34,9 +34,23 @@ import AVFoundation
                 }
                 stream.feed(b)
                 try await Task.sleep(for:.milliseconds(40))
+                if untilPartial && !chat.reply.isEmpty { return }
             }
         }
         do {
+            let file = try clip("correction")
+            let edit = Session()
+            edit.live = true
+            edit.provider.local = true
+            edit.draft = "Draft"
+            await chat.connect(edit,offline:file.processingFormat,commands:true)
+            guard chat.ready, let partial = chat.audio else { throw Problem("No offline input for typing") }
+            try await feed("correction",partial,untilPartial:true)
+            let words = chat.reply.trimmingCharacters(in:.whitespacesAndNewlines)
+            chat.muteForTyping(edit)
+            guard !words.isEmpty, edit.draft == "Draft " + words, chat.audio == nil,
+                  edit.phase == .ready, edit.calls == 0, edit.steps == 0 else { throw Problem("Partial edit lost or executed") }
+            print("PASS typing takes over a partial synthesized utterance without submitting the draft")
             try session.browser.open("")
             try await Task.sleep(for:.seconds(1))
             session.draft = "Expand Catalog and Filters. Select West for Region. Then press Show stock."
@@ -45,7 +59,6 @@ import AVFoundation
             session.share(session.shareID,continuous:true)
             try await wait("initial decision") { session.phase == .reviewing }
             guard let old = session.review, old.proposal.text == "West" else { throw Problem("Missing West") }
-            let file = try clip("correction")
             let cancelled = Duplex()
             cancelled.stop()
             do {

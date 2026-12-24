@@ -60,6 +60,9 @@ struct SceneState: Codable, Equatable {
     let window: String
     let controls: [Control]
     let truncated: Bool
+    // A clipped text value does not hide a second scroll area. Dropped
+    // descendants can. Keep this local distinction out of the model input.
+    var incompleteTree: Bool? = nil
 
     // A rebuilt AX element invalidates an approval, but must not reset loop detection.
     func sameView(as other: SceneState) -> Bool {

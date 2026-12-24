@@ -35,7 +35,7 @@ final class Voice: ObservableObject {
         SFSpeechRecognizer.requestAuthorization { _ in Task { @MainActor in self.refresh() } }
     }
 
-    func start(duplex: Bool = false) {
+    func start(duplex: Bool = false, onFinal: ((String) -> Void)? = nil) {
         guard !listening, mic, speech else { return }
         issue = ""
         transcript = ""
@@ -64,13 +64,14 @@ final class Voice: ObservableObject {
         let token = generation
         recognition = recognizer.recognitionTask(with: buffer) { result, error in
             let words = result?.bestTranscription.formattedString
-            let final = result?.isFinal == true
+            let final = result?.isFinal == true && error == nil
             Task { @MainActor in
                 guard token == self.generation else { return }
                 if let words { self.transcript = words }
                 if error != nil || final {
                     if self.transcript.isEmpty { self.issue = "No speech recognized. Try again or type your request." }
                     self.stop()
+                    if final, let words, !words.isEmpty { onFinal?(words) }
                 }
             }
         }

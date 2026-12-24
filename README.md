@@ -4,7 +4,7 @@ Tandem 是一个原生 macOS 电脑助手，灵感来自 [Freefall](https://gith
 
 设计参考了 [OpenSky](https://github.com/StoicEnso/opensky-computer-use) 的后台与前台分工、[Skydive](https://community.openai.com/t/meet-skydive-use-your-computer-at-the-speed-of-thought/1431315) 的实时打断和 [Freefall](https://github.com/walidboulanouar/freefall) 的原生助手方向。Tandem 使用独立实现，三者都不是运行依赖。
 
-## 与 Skydive 公开功能的对照
+## 0.5.0 与 Skydive 公开功能的对照（历史）
 
 对照 [OpenAI 的 Skydive 使用说明](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。以下是公开交互能力与本机实测范围的比较，没有同时运行两款产品测量延迟、成功率或资源消耗。
 
@@ -27,9 +27,34 @@ open .build/Tandem.app
 
 本机验证环境为 Apple Silicon、macOS 27.3、Swift 6.4.2，Swift 5 语言模式。构建需要带 Foundation Models 图像附件接口的 macOS 27 SDK 或兼容更新版，部署目标为 macOS 14。仅使用系统框架，按构建机架构编译并本地临时签名。未公证，未验证 Intel 和旧版系统。重新签名或移动应用可能需要重新授权。构建产物放在 `.build/`。
 
+日常使用时，把构建好的 Tandem.app 复制到「应用程序」，打开该副本，在程序坞图标的「选项」里选择保留。构建脚本不会自动替换安装版。避免同时打开项目目录和「应用程序」中的两个副本，以免全局快捷键冲突。
+
+## 0.5.3 一句话入口
+
+打开 Tandem，屏幕顶部只显示一个输入框和一个麦克风。打字按回车。点麦克风或按 **⌘D** 进入语音，再点一次或再按一次可静音。需要先由你在系统中允许语音识别和麦克风。默认不收音，测试只用合成音频。**⌃⌥⌘Space** 唤起，空闲且输入框有焦点时再按隐藏。Esc 在操作中停止，在空闲时清掉结果或收起输入框。
+
+点击程序坞图标可以重新唤出输入框，已打开的设置或最小化的工作台会优先恢复。把输入框拖到屏幕边缘后，预览会向内展开，收起时回到原位。Apps、Web、Demo 分别在内存中保留自己的草稿，退出时清空。
+
+可以说“请帮我在 Safari 浏览器里打开 github.com”“帮我往下翻一页”或“请在当前窗口圈出 Increment”。单独的域名会补上 HTTPS，带路径的地址仍需输入完整链接。实时语音中途按 **⌘D** 静音时，已识别的非敏感片段可留在输入框继续修改，不会自动提交。隐藏应用、显示器或电脑进入睡眠、切换用户会关闭收音并请求暂停，恢复后需手动继续。
+
+- **直接说**　例如“打开计算器”“用 Edge 打开 YouTube”“往下滚动”。本机实时语音等到整句话结束才发起任务，临时转写可以提前打断。语音可直接启动受支持的应用、打开简单 HTTPS 网站首页和 YouTube 频道；手动输入的启动请求仍有一次预览。频道名可能被当成 @账号，Tandem 无法确认账号归属或页面是否加载。外部浏览器可能使用已有登录状态。普通链接的其他路径、任意点击、写入和其他关键动作保留审核。说“确认”不能代替点击审批。
+- **当前窗口**　例如“这个窗口里显示了什么”“圈出 Increment”。本机语音可直接使用当前选定窗口的完整控件列表，不自动分享截图或向云端发送内容。“当前窗口”指上一次前台的其他应用的聚焦窗口，需要辅助功能权限。只有匹配一个可见控件才显示五秒指示标记，不移动鼠标。“往下滚动”只执行一步，要求存在唯一可用的纵向滚动条，并回读结果。
+- **便签**　例如“留个便签：周五复查”。只在屏幕上保留一张可拖动的临时便签，点关闭或说“清除标注”移除，退出不保存。
+- **接管**　实时语音模式开启后麦克风按钮变红，最多持续十分钟。切回打字、停止、隐藏应用可关闭收音。任务中说“停止”“取消”可终止，说“暂停”可暂停。临时转写、停顿和环境声可能误判。已有草稿时先合并语音，避免自动执行未写完的内容。本机实时模式依赖 macOS 26+、内置模型和已安装的听写资源。其他配置使用单次听写，仅成功取得最终转写时自动发起新请求。
+- **更多功能**　菜单栏纸飞机 → Settings 调整模型和权限，Open workspace（⇧⌘O）打开原工作台使用 Web、指定应用、截图、拖放和长任务。Try demo 打开免密钥练习。工作台中的 Dictate 保留听写草稿流程。
+
+实现参考 [Freefall 的命令框](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/app/Sources/FreefallCore/CommandBox.swift)、[语音断句](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/src/freefall/audio/vad.py)、[OpenSky 的前后台控制](https://github.com/StoicEnso/opensky-computer-use/blob/3318dc3f524a0be303ec8a36352f60fb3176b80a/Native/Sources/OpenSkyDaemon/CooperationController.swift)和[虚拟指示器](https://github.com/StoicEnso/opensky-computer-use/blob/3318dc3f524a0be303ec8a36352f60fb3176b80a/Native/Sources/OpenSkyDaemon/CursorOverlay.swift)。使用原生 Swift 实现，不需要安装这些项目。指示器不执行点击，实际鼠标手势仍使用系统指针。尚无全局自由绘制、说到一半预先执行或通用网页自动化。
+
+## 在工作台使用
+
+在 **Live Mac → Apps** 保持 **From your request**，输入请求并点 **Preview**。例如 `打开计算器`、`用 Edge 打开 https://example.org` 或 `去 YouTube 打开 @Example 的频道，用 Edge`。先核对应用和完整地址，返回修改会保留草稿。
+
+- 单步打开走本机规则和 macOS 启动服务，无需模型、辅助功能或屏幕录制。支持列表内的常用应用，以及已安装的 Edge、Safari、Chrome 和 Firefox 的简单 HTTPS 地址。网址不支持查询参数、片段、凭证、端口和转义字符。
+- 其他窗口操作需要辅助功能。已手选进程或配置了导航范围时沿用原有范围。需要后续跨应用切换时，另行开启应用导航。
+
 ## 逐步使用
 
-1. **Demo** 默认开启。选择 Weekend plans 或输入 `Road trip: Pack a camera.`，点 Run demo。检查并批准标题，再批准正文。也可试 `Rename Saturday adventures`、`Append Bring water`、`Clear note`。纯文字 Demo 不需要权限、网络或密钥，只使用确定性规则编辑内存中的练习笔记。
+1. **Demo** 从菜单栏的 Try demo 进入。选择 Weekend plans 或输入 `Road trip: Pack a camera.`，点 Run demo。检查并批准标题，再批准正文。也可试 `Rename Saturday adventures`、`Append Bring water`、`Clear note`。纯文字 Demo 不需要权限、网络或密钥，只使用确定性规则编辑内存中的练习笔记。
 2. **Setup** 从齿轮进入。在支持且就绪的设备上，Live Mac 默认使用本机 Apple Intelligence，可在 Setup 切换。端侧文字规划需要 macOS 26+ 和已就绪的系统模型，端侧图像推理需要 macOS 27+ 和支持图像的模型。程序不安装模型。
 3. **外部模型** 选择 Chat Completions，填完整 HTTPS 接口地址、模型名及可选密钥。例如本地服务可用 `http://127.0.0.1:1234/v1/chat/completions`。仅允许回环地址使用 HTTP。预填值是示例，不保证账户可用。服务需接受 system/user 消息，在 `choices[0].message.content` 返回一条裸 JSON 指令。附图时需支持含 data URL 的 `image_url` 多模态消息。原生 Responses 或 Anthropic Messages 格式未接入。
 4. **Live Mac** 打开一个无敏感内容的窗口，选择其进程。先尝试 `Describe the controls in this window.`，点 Inspect。检查本次快照，取消勾选无需提供的控件，点 Plan locally 或 Share & plan。默认每次观察单独授权。取消勾选某控件不会自动移除 OCR、其他控件、计划或历史中重复出现的文字。
@@ -85,7 +110,7 @@ open .build/Tandem.app
 
 ### 浮窗、语音和中途改口
 
-- Live Mac 下按 **Control + Option + Command + Return** 或从菜单栏打开 **Quick reply**。浮窗显示任务状态和逐字字幕，点击状态可回到主窗口。输入回复会暂停进行中的任务，按 Return 用修订后的要求重新观察。旧审批失效，之前已经完成的动作不会撤销。任务结束后输入会发起新任务。
+- 在工作台的 Live Mac 下按 **Control + Option + Command + Return** 打开回复浮窗。浮窗显示任务状态和逐字字幕，点击状态可回到主窗口。输入回复会暂停进行中的任务，按 Return 用修订后的要求重新观察。旧审批失效，之前已经完成的动作不会撤销。任务结束后输入会发起新任务。
 - 点击扬声器朗读当前提示，再点可静音。浮窗麦克风进入 **Talk**，会请求系统语音处理，在监听的同时朗读提示，收到语音转写后停止朗读并显示可编辑草稿。建议戴耳机。语音不代替审批。单次最多监听 45 秒，点麦克风结束，核对草稿再提交。识别为单独的 Stop 或停止会结束任务。
 - 点击 **Stop** 或按 **Control + Option + Command + 句号** 可停止任务。快捷键依赖系统注册成功。麦克风从不自动开启。已用合成语音验证转写和打断流程，尚未在真实麦克风和扬声器环境测试回声、延迟或误识别。当前语音由本地转写、任务规划和系统朗读组成。
 
@@ -168,7 +193,7 @@ Apps 模式的普通观察默认只展示辅助功能数据供审查。以下三
 - 默认任务最多 10 个已接受动作、14 次规划调用和 5 分钟，暂停也计时。仅暂时性读失败或未变化的回读最多观察三次。不会自动重放写操作。曾出现过的相同快照和动作组合会被拦截。远端单次响应最多 128,000 字节，边接收边检查，不接受重定向。
 - 本地策略检查真实目标、同名歧义、常见敏感值、部分高风险应用和权限操作。每次执行前重新核对进程启动时间、窗口、完整观察结果和控件对象。AX 读取与写入无法原子化。风险词规则、控件元数据和脱敏都可能误判或漏判，切勿对敏感窗口进行测试。
 - 每次规划包括本轮批准的观察、请求、计划、历史动作摘要、下一应用名称和当前传递结果，以及可选的 OCR 或图像。模型可能从图片提取文字并写进摘要、答案或计划。审查时请一起检查。云端服务可能收费或留存数据。密钥仅在内存中，用作 Bearer 请求头，切换地址或服务类型会清空输入框。不要将凭证写入项目、请求或日志。
-- 导航清单最多 20 个应用，每次检查当前应用前 24 个窗口中的非最小化、有标题窗口。启动仅传递本地选定的应用 URL，不接受模型提供的路径、参数或脚本。多实例应用可能需要直接选择进程。按应用动态导航时不自动传递上一窗口正文。
+- 导航清单最多 20 个应用，每次检查当前应用前 24 个窗口中的非最小化、有标题窗口。模型只可选择清单内的应用，不接受模型提供的路径、网址、参数或脚本。多实例应用可能需要直接选择进程。按应用动态导航时不自动传递上一窗口正文。
 - 鼠标路径用窗口图像左上角为原点，按千分比换算为屏幕坐标。边缘 2 点和顶部 30 点不可操作。使用系统鼠标事件，最后一次检查与系统派发之间仍有竞态。像素复检只比较目标附近的小区域。不能保证覆盖任意网页、弹层、多显示器或复杂动画。没有任意按键或模型自定义脚本执行。
 - 观察最多遍历 240 个节点，每个节点最多 100 个子控件，保留最多 80 个控件和一项应用激活操作。窗口名、标签、值分别最多取 160、120、400 个字符。不可读或超过 400 字符的现有文本不能替换或追加。请求和最终新值各限 4,000 UTF-8 字节。本地规划文字输入超过 10,000 UTF-8 字节时会停止。回读值被截断、不可读或不再可编辑时不会确认为写入成功。
 - Verified 用于可核验的练习笔记和明确的单控件目标，例如 `Replace the Title field with just the word Orchid.`。一般任务即便模型称已完成，无法独立证明时仍显示 Unverified。Blocked、Needs input、Needs attention 分别表示阻塞、需要补充信息和失败。需要补充信息时可在暂停状态输入修订要求。
@@ -182,6 +207,9 @@ Apps 模式的普通观察默认只展示辅助功能数据供审查。以下三
 ./integration.sh 2
 ./integration.sh 3
 ./package-test.sh
+./package-test.sh launch   # 需要已安装 Edge。检查预览、编辑、指示和滚动，不打开网页。
+./advanced.sh launcher     # 用本进程的原生窗口检查贴边展开、暂停、窗口恢复和草稿隔离。
+./advanced.sh handsfree    # 需要关闭计算器，使用中英文离线合成音频、真实计算器和项目测试窗口。
 ./flows.sh
 ./flows.sh display
 ./package-test.sh cross

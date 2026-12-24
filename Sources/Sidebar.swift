@@ -21,20 +21,22 @@ struct Sidebar: View {
                     Image(systemName: "gearshape").font(.title3).frame(width: 30, height: 30)
                 }.buttonStyle(.plain).help("Setup · Providers and permissions").disabled(locked)
             }
-            Picker("Mode", selection: $session.live) {
+            Picker("Mode", selection: Binding(get:{ session.live }, set:{
+                session.switchWorkspace(live:$0, web:session.webMode)
+            })) {
                 Text("Demo").tag(false)
                 Text("Live Mac").tag(true)
             }.pickerStyle(.segmented).labelsHidden().controlSize(.large).disabled(locked)
                 .onChange(of: session.live) { _, live in
-                    session.clearLog()
                     if live { refresh() }
                 }
             if session.live {
-                Picker("Workspace",selection:$session.webMode) {
+                Picker("Workspace",selection:Binding(get:{ session.webMode }, set:{
+                    session.switchWorkspace(live:true, web:$0)
+                })) {
                     Text("Apps").tag(false)
                     Text("Web").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().disabled(locked)
-                    .onChange(of:session.webMode) { _,_ in session.clearLog() }
                 if session.provider.local {
                     Toggle("Extended · up to 100 actions",isOn:$session.extended)
                         .help("Local model only. Critical steps still require review.").disabled(locked)
@@ -62,6 +64,7 @@ struct Sidebar: View {
             }
         }.padding(.horizontal, 22).padding(.top, 28).padding(.bottom, 24)
             .frame(width: 310).frame(maxHeight: .infinity).background(Color.wash)
+            .onAppear { if session.live { refresh() } }
     }
 
     var practice: some View {
@@ -100,12 +103,12 @@ struct Sidebar: View {
     var desktop: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                Caption("Target app")
+                Caption(session.startingFromRequest ? "App · optional" : "Target app")
                 Spacer()
                 Button { refresh() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).help("Refresh apps")
             }
             Picker("Target app", selection: $session.target) {
-                Text("Select an app…").tag(nil as Target?)
+                Text(session.navigate ? "From approved list" : "From your request").tag(nil as Target?)
                 ForEach(apps) { app in Text(app.name + " · " + String(app.id)).tag(Optional(app)) }
             }.labelsHidden().controlSize(.large)
             .onChange(of:session.target) { _,_ in session.destinations = [] }
@@ -165,10 +168,13 @@ struct Sidebar: View {
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
-                Label(voice.accessibility ? "Accessibility allowed" : "Accessibility needed",
+                Label(voice.accessibility ? "Accessibility allowed" : "Open apps and links",
                       systemImage: voice.accessibility ? "checkmark.circle.fill" : "hand.raised")
                     .fontWeight(.semibold).foregroundStyle(Color.sea)
-                Text(session.navigate ? "Leave Target app empty to let AI choose. Review app names and window titles before sharing." : "Check each window before sharing. Use Add next app to carry a reviewed result forward.")
+                Text(!voice.accessibility ? "Leave the app on From your request to open an app or link. Reading or controlling windows needs Accessibility." :
+                        session.navigate ? "Leave Target app empty to let AI choose. Review app names and window titles before sharing." :
+                        session.startingFromRequest ? "Name the app in your request, or pick a running app above to work in its window." :
+                        "Check each window before sharing. Use Add next app to carry a reviewed result forward.")
                     .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 Button("Provider & permissions…") { setup = true }
             }.padding(16).panel()

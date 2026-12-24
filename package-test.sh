@@ -16,8 +16,8 @@ lab=$!
 tandem=$!
 trap 'kill "$tandem" "$lab" 2>/dev/null || true' EXIT
 sleep 2
-if [[ ${1:-} == web ]]; then
-    .build/check/Packaged "$tandem" "$lab" web
+if [[ ${1:-} == web || ${1:-} == launch ]]; then
+    .build/check/Packaged "$tandem" "$lab" "$1"
 else
     .build/check/Packaged "$tandem" "$lab"
 fi

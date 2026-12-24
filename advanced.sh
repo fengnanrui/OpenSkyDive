@@ -10,8 +10,17 @@ long) name=LongRun;;
 hour) name=HourRun;;
 portal) name=PortalRun;;
 site) name=SiteRun;;
-talk|duplex|duplex-zh)
-    if [[ $1 == duplex-zh ]]; then
+talk|duplex|duplex-zh|handsfree|launcher)
+    if [[ $1 == launcher ]]; then
+        name=LauncherRun
+    elif [[ $1 == handsfree ]]; then
+        mkdir -p .build/bar
+        say -o .build/bar/request.aiff -v Tingting -r 135 "打开计算器"
+        say -o .build/bar/stop.aiff -v Tingting -r 140 "停止"
+        say -o .build/bar/question.aiff -v Samantha -r 145 "What is the value of the title field in this window?"
+        swiftc Tests/Fixture.swift -o .build/bar/Lab
+        name=HandsFreeRun
+    elif [[ $1 == duplex-zh ]]; then
         mkdir -p .build/v5/zh
         say -o .build/v5/zh/correction.aiff -v Tingting -r 160 "把地区改成东部，不要选西部。"
         say -o .build/v5/zh/stop.aiff -v Tingting -r 150 "停止。"

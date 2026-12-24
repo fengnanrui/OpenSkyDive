@@ -1,6 +1,38 @@
 import AVFoundation
 import Speech
 
+/// Detect the end of speech from audio duration, independent of how often
+/// the recognizer emits punctuation, partial words or final segments.
+struct TurnBoundary {
+    private var talking = 0.0
+    private var quiet = 0.0
+    private var steady = 0.0
+    private var peak = -100.0
+    private var mean = -100.0
+    private var noise = -64.0
+
+    mutating func ended(power:Double, seconds:Double) -> Bool {
+        let level = 10 * log10(max(power,1e-10))
+        let floor = max(-44,noise+10)
+        if talking == 0 && level < floor {
+            noise += 0.06 * (max(-70,level)-noise)
+            return false
+        }
+        if level >= floor {
+            talking += seconds
+            quiet = 0
+        } else { quiet += seconds }
+        peak = max(level,peak)
+        if level < peak-12 && abs(level-mean) < 4 { steady += seconds }
+        else { steady = 0 }
+        mean = 0.7 * mean + 0.3 * level
+        guard quiet >= 0.68 || steady >= 0.95 else { return false }
+        let speech = talking >= 0.07
+        self = TurnBoundary()
+        return speech
+    }
+}
+
 /// One graph for far-end speech and processed near-end capture. The offline input
 /// is used only by the synthetic acceptance test, never by the app UI.
 @MainActor final class Duplex {
@@ -24,13 +56,12 @@ import Speech
     private var queued = 0
     private var synthesized = false
     var onWords: (String,Bool) -> Void = { _,_ in }
+    var onTurnEnd: () -> Void = {}
     var onFault: (String) -> Void = { _ in }
 
     @available(macOS 26,*)
     func start(locale:Locale, offline:AVAudioFormat? = nil) async throws {
-        guard let installed = await DictationTranscriber.installedLocales.first(where:{
-            $0.language.languageCode == locale.language.languageCode && (locale.region == nil || locale.region == $0.region)
-        }) else { throw Problem("Install a local dictation language first or use Dictate.") }
+        guard let installed = await Dictation.installed(for:locale) else { throw Problem("Install a local dictation language first or use Dictate.") }
         try Task.checkCancellation()
         let module = DictationTranscriber(locale:installed,preset:.progressiveLongDictation)
         let analyzer = SpeechAnalyzer(modules:[module])
@@ -61,7 +92,7 @@ import Speech
         // while the recognizer commits the last phrase, then enters a fresh turn.
         pump = Task { [weak self] in
             var turn = first
-            var voiced = false, quiet = 0.0
+            var boundary = TurnBoundary()
             for await b in buffers {
                 guard let self, self.running, !Task.isCancelled else { return }
                 guard b.format == source, let pcm = Self.convert(b,using:converter) else {
@@ -74,22 +105,19 @@ import Speech
                     let n = Int(b.frameLength)
                     var energy:Float = 0
                     for i in 0..<n { energy += data[i]*data[i] }
-                    if energy/Float(n) > 0.00009 { voiced = true; quiet = 0 }
-                    else if voiced {
-                        quiet += Double(n)/b.format.sampleRate
-                        if quiet > 0.85 {
-                            voiced = false
-                            turn.sink.finish()
-                            do {
-                                try await turn.analyzer.finalizeAndFinishThroughEndOfInput()
-                                await self.results?.value
-                                guard self.running, !Task.isCancelled else { return }
-                                let next = DictationTranscriber(locale:installed,preset:.progressiveLongDictation)
-                                turn = try await self.beginTurn(next,analyzer:SpeechAnalyzer(modules:[next]))
-                            } catch {
-                                if !Task.isCancelled { self.onFault("Dictation interrupted.") }
-                                return
-                            }
+                    if boundary.ended(power:Double(energy)/Double(n),seconds:Double(n)/b.format.sampleRate) {
+                        turn.sink.finish()
+                        do {
+                            try await turn.analyzer.finalizeAndFinishThroughEndOfInput()
+                            await self.results?.value
+                            guard self.running, !Task.isCancelled else { return }
+                            self.onTurnEnd()
+                            guard self.running, !Task.isCancelled else { return }
+                            let next = DictationTranscriber(locale:installed,preset:.progressiveLongDictation)
+                            turn = try await self.beginTurn(next,analyzer:SpeechAnalyzer(modules:[next]))
+                        } catch {
+                            if !Task.isCancelled { self.onFault("Dictation interrupted.") }
+                            return
                         }
                     }
                 }

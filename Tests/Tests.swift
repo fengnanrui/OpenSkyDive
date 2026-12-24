@@ -70,6 +70,109 @@ struct Tests {
 
     @MainActor
     static func main() async throws {
+        let installed = AppChoice.suggested()
+        let editors = Session()
+        editors.switchWorkspace(live:true,web:false)
+        editors.draft = "unfinished Mac task"
+        editors.switchWorkspace(live:true,web:true)
+        try check(editors.draft.isEmpty,"switching to Web does not send a Mac draft")
+        editors.draft = "private web task"
+        editors.switchWorkspace(live:false,web:true)
+        try check(editors.draft.isEmpty,"demo starts without real instructions")
+        editors.draft = "practice only"
+        editors.switchWorkspace(live:true,web:false)
+        try check(editors.draft == "unfinished Mac task","closing demo restores command bar draft")
+        editors.switchWorkspace(live:true,web:true)
+        try check(editors.draft == "private web task","returning to Web restores only its own draft")
+        editors.switchWorkspace(live:false,web:false)
+        try check(editors.draft == "practice only","demo and live drafts stay separate")
+        let open = Session()
+        open.live = true
+        let request = "去 youtube 打开 ishowspeed 的主页，用 edge"
+        if let edge = installed.first(where: { $0.id == "com.microsoft.edgemac" }) {
+            open.draft = request
+            open.provider.endpoint = "invalid"
+            open.start()
+            try await wait(open,.reviewing)
+            let prior = open.review!.id
+            try check(open.directOpen?.page?.absoluteString == "https://www.youtube.com/@ishowspeed"
+                      && open.directOpen?.inferredHandle == true && open.launchPath == edge.url.path
+                      && open.calls == 0 && open.scene == nil && open.steps == 0 && open.review?.risk == .consequential,
+                      "blank target Chinese Edge request previews the inferred channel locally")
+            open.approve(prior)
+            try check(open.phase == .reviewing && open.steps == 0,"opening needs explicit confirmation")
+            open.pause()
+            open.resume()
+            try await wait(open,.reviewing)
+            open.approve(prior,confirmed:true)
+            try check(open.phase == .reviewing && open.review?.id != prior,"paused launch approval cannot open the browser")
+            open.pause()
+            try open.redirect("用 Edge 打开 https://example.org/guide")
+            try await wait(open,.reviewing)
+            try check(open.directOpen?.page?.absoluteString == "https://example.org/guide","correction replaces the old destination")
+            open.stop(rejected:true)
+            try check(open.directOpen == nil && open.draft == "用 Edge 打开 https://example.org/guide" && open.steps == 0,"decline restores editable draft without dispatch")
+            try check(DirectOpen.match(request,apps:installed.filter{ $0 != edge }) == nil,"never silently substitute another browser")
+            let spoken = DirectOpen.match("用 Edge 打开 You Tube 上 I Show Speed 的主页。",apps:installed)
+            try check(spoken?.page?.absoluteString == "https://www.youtube.com/@IShowSpeed" &&
+                      spoken?.handsFree == true, "spoken channel names tolerate transcription whitespace")
+        }
+        try check(ScreenCommand.read("往下滚动。") == .scroll(.scrollDown) &&
+                  ScreenCommand.read("别往下滚动") == nil && ScreenCommand.read("scroll down and delete") == nil,
+                  "local scroll requires one explicit unnegated instruction")
+        try check(ScreenCommand.read("请在当前窗口圈出 Increment") == .mark("Increment") &&
+                  ScreenCommand.read("帮我往下翻一页") == .scroll(.scrollDown) &&
+                  ScreenCommand.read("请帮我在当前窗口里向上翻一页。") == .scroll(.scrollUp) &&
+                  ScreenCommand.read("请不要往下翻一页") == nil &&
+                  ScreenCommand.read("帮我往下翻一页并确认") == nil,
+                  "natural single-window commands still reject negation and multiple actions")
+        try check(ScreenCommand.read("圈出 Increment") == .mark("Increment") &&
+                  ScreenCommand.read("留个便签：复查") == .note("复查") &&
+                  ScreenCommand.read("留个便签：密码") == nil,"local screen cues and private note rejection")
+        guard let safari = installed.first(where:{ $0.id == "com.apple.Safari" }) else {
+            throw CheckFailure(message:"Safari missing from system choices")
+        }
+        let channel = DirectOpen.match("Open YouTube channel @Trial_Case in Safari",apps:installed)
+        let gated = Session()
+        gated.live = true
+        gated.draft = "Open https://example.org/delete in Safari"
+        gated.start(spoken:true)
+        try await wait(gated,.reviewing)
+        gated.switchWorkspace(live:false,web:false)
+        try check(gated.live && gated.phase == .reviewing,"mode switching cannot bypass review")
+        try check(gated.steps == 0 && gated.directOpen?.handsFree == false,"speech does not auto-open arbitrary site actions")
+        gated.stop()
+        try check(channel?.app == safari && channel?.inferredHandle == false &&
+                  channel?.page?.absoluteString == "https://www.youtube.com/@Trial_Case","explicit channel and browser with original case")
+        try check(DirectOpen.match("请帮我打开计算器",apps:installed)?.app.id == "com.apple.calculator" &&
+                  DirectOpen.match("Open https://www.apple.com in Safari",apps:installed)?.app == safari,"named app and HTTPS address from empty selection")
+        let bare = DirectOpen.match("请帮我在 Safari 浏览器里打开 github.com",apps:installed)
+        try check(bare?.app == safari && bare?.page?.absoluteString == "https://github.com" &&
+                  DirectOpen.match("用 Safari 打开 example.org",apps:installed)?.page?.absoluteString == "https://example.org",
+                  "explicit bare domains use HTTPS and the requested browser")
+        let unsafe = ["不要用 Safari 打开 https://example.org", "用 Safari 打开 https://example.org 然后发邮件",
+                      "请用 Safari 打开 example.org/action","Visit example.org?x=1 in Safari","用 Safari 打开 name@example.org",
+                      "用 Safari 打开 example.org:444","在 Safari 浏览器中打开 127.0.0.1","用 Safari 打开 xn--demo.org",
+                      "open https://name@example.org in Safari", "Open https://example.org/?key=test in Safari",
+                      "Open http://example.org in Safari", "Open file:///test in Safari", "open https://example.org/%0a in Safari",
+                      "用 Safari 打开 https://example.org/../a", "用 Safari 打开 https://example.org/\u{202E}test", "Open Safari and Chrome"]
+        try check(unsafe.allSatisfy({DirectOpen.match($0,apps:installed) == nil}),"no direct launch for negated, multi-step or unsafe input")
+        let pinned = Session(desktop:SimulatedWindow())
+        pinned.live = true
+        pinned.target = Target(id:123,name:"Test",launched:nil)
+        pinned.draft = "Open Safari"
+        pinned.start()
+        try await wait(pinned,.sharing)
+        try check(pinned.directOpen == nil && pinned.scene?.app == "Test", "direct launch never overrides a pinned target")
+        pinned.stop()
+        pinned.target = nil
+        pinned.draft = "Describe the controls in Calculator"
+        pinned.start()
+        try await wait(pinned,.sharing)
+        try check(pinned.scene?.app == "App chooser" && pinned.scene?.controls.allSatisfy({ $0.openApp == true }) == true &&
+                  pinned.calls == 0 && pinned.activeTarget == nil && !pinned.canContinueLocally,
+                  "unbound control task only previews app choices before any planner call")
+        pinned.stop()
         let demo = Session(delay: 2_000_000)
         demo.extended = true
         demo.extendedMinutes = 75

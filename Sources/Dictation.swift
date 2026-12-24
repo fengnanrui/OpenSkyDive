@@ -2,12 +2,18 @@ import AVFoundation
 import Speech
 
 enum Dictation {
+    @available(macOS 26,*)
+    static func installed(for locale:Locale) async -> Locale? {
+        let compatible = await DictationTranscriber.installedLocales.filter {
+            $0.language.languageCode == locale.language.languageCode &&
+            $0.language.script == locale.language.script
+        }
+        return compatible.first(where:{ $0.region == locale.region }) ?? compatible.first
+    }
+
     static func transcribe(_ file: URL, locale: Locale) async throws -> String {
         guard #available(macOS 26,*),
-              let installed = await DictationTranscriber.installedLocales.first(where: {
-                  $0.language.languageCode == locale.language.languageCode &&
-                  ($0.region == locale.region || locale.region == nil)
-              }) else { throw Problem("No installed local dictation model for this language.") }
+              let installed = await installed(for:locale) else { throw Problem("No installed local dictation model for this language.") }
         let module = DictationTranscriber(locale:installed, preset:.longDictation)
         let analyzer = SpeechAnalyzer(modules:[module])
         let audio = try AVAudioFile(forReading:file)

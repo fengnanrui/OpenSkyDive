@@ -5,10 +5,12 @@ struct Setup: View {
     @ObservedObject var voice: Voice
     @State private var config: Provider
     @Environment(\.dismiss) private var dismiss
+    private let closeWindow: (() -> Void)?
 
-    init(session: Session, voice: Voice) {
+    init(session: Session, voice: Voice, closeWindow: (() -> Void)? = nil) {
         self.session = session
         self.voice = voice
+        self.closeWindow = closeWindow
         _config = State(initialValue: session.provider)
     }
 
@@ -52,15 +54,19 @@ struct Setup: View {
             Text("Typed demos need no permissions. If a request was denied, review Tandem in System Settings → Privacy & Security, then refresh. Images are optional and reviewed before use.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if (try? config.validate()) == nil { Text("Check URL, model and key.").foregroundStyle(.orange) }
-                Button("Save for session") { session.provider = config; dismiss() }
+                Button("Save for session") { session.provider = config; close() }
                     .buttonStyle(Solid()).disabled((try? config.validate()) == nil)
             }
         }.padding(26).frame(width: 565).tint(.sea)
             .onAppear { voice.refresh() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in voice.refresh() }
+    }
+
+    private func close() {
+        if let closeWindow { closeWindow() } else { dismiss() }
     }
 
     private func permission(_ title: String, _ detail: String, _ granted: Bool, request: @escaping () -> Void) -> some View {

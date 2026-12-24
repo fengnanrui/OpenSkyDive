@@ -10,7 +10,8 @@ func attr(_ node:AXUIElement,_ name:String)->AnyObject? {
 let labPID = pid_t(CommandLine.arguments[2])!
 let web = CommandLine.arguments.last == "web"
 let pointer = CommandLine.arguments.last == "pointer"
-let cross = CommandLine.arguments.count == 4 && !pointer && !web
+let launch = CommandLine.arguments.last == "launch"
+let cross = CommandLine.arguments.count == 4 && !pointer && !web && !launch
 guard let lab = NSRunningApplication(processIdentifier:labPID),
       pointer ? lab.executableURL?.path == FileManager.default.currentDirectoryPath + "/.build/pilot/CanvasTrial.app/Contents/MacOS/CanvasTrial" :
       cross ? lab.bundleIdentifier == "com.apple.Preview" :
@@ -49,8 +50,80 @@ func press(_ node:AXUIElement) {
     guard AXUIElementPerformAction(node,kAXPressAction as CFString) == .success else { print("FAIL pressing",label(node));exit(4) }
     Thread.sleep(forTimeInterval:0.35)
 }
-guard let w = (attr(root,"AXWindows") as? [AXUIElement])?.first else { exit(11) }
-press(wait(w,"AXRadioButton","Live Mac"))
+func key(_ code:CGKeyCode, flags:CGEventFlags = []) {
+    // Never post a key to the global event stream or another Tandem instance.
+    for down in [true,false] {
+        let event = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down)!
+        event.flags = flags
+        event.postToPid(pid)
+    }
+    Thread.sleep(forTimeInterval:0.45)
+}
+let bar = wait(root,"AXWindow","Control computer")
+let input = wait(bar,"AXTextField","")
+_ = wait(bar,"AXButton","Dictate")
+guard attr(input,"AXFocused") as? Bool == true, find(root,"AXRadioButton","Live Mac") == nil else {
+    print("FAIL startup should focus only the command field");exit(11)
+}
+print("PASS compact startup with focused field and microphone, workspace hidden")
+if launch {
+    let w = bar
+    let draft = "去 youtube 打开 ishowspeed 的主页，用 edge"
+    guard AXUIElementSetAttributeValue(input,kAXValueAttribute as CFString,draft as CFString) == .success else {exit(6)}
+    Thread.sleep(forTimeInterval:0.3)
+    key(36)
+    _ = wait(w,"AXStaticText","https://www.youtube.com/@ishowspeed")
+    _ = wait(w,"AXStaticText","Microsoft Edge.app")
+    _ = wait(w,"AXButton","用 Microsoft Edge 打开")
+    _ = wait(w,"AXStaticText","尚未核实")
+    print("PASS packaged app, blank target and Chinese request → review specific browser and inferred handle")
+    press(wait(w,"AXButton","返回修改"))
+    let restored = wait(w,"AXTextField","")
+    guard attr(restored,"AXValue") as? String == draft else { print("Draft lost"); exit(12) }
+    guard attr(restored,"AXFocused") as? Bool == true else { print("Draft lost focus"); exit(13) }
+    key(36)
+    _ = wait(w,"AXButton","返回修改")
+    key(53)
+    _ = wait(w,"AXTextField","")
+    key(53)
+    guard find(root,"AXTextField","") == nil else { print("Esc did not hide the bar"); exit(14) }
+    key(45,flags:.maskCommand)
+    let reopened = wait(root,"AXTextField","")
+    guard attr(reopened,"AXValue") as? String == draft, attr(reopened,"AXFocused") as? Bool == true else {exit(15)}
+    print("PASS Return, edit, Esc, reopen with exact draft. No browser dispatch")
+    func submit(_ command:String) {
+        let entry = wait(root,"AXTextField","")
+        _ = AXUIElementSetAttributeValue(entry,kAXFocusedAttribute as CFString,kCFBooleanTrue)
+        guard AXUIElementSetAttributeValue(entry,kAXValueAttribute as CFString,command as CFString) == .success else {exit(16)}
+        Thread.sleep(forTimeInterval:0.25)
+        key(36)
+    }
+    submit("留个便签：下周复查")
+    _ = wait(root,"AXStaticText","下周复查")
+    submit("清除标注")
+    guard find(root,"AXStaticText","下周复查") == nil else { print("Note still visible"); exit(17) }
+    print("PASS screen note created and cleared without writing to a file")
+    let labRoot = AXUIElementCreateApplication(labPID)
+    let moved = AXUIElementSetAttributeValue(labRoot,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.6))
+    guard attr(labRoot,kAXFrontmostAttribute) as? Bool == true else { print("Trial is not active",moved.rawValue); exit(18) }
+    _ = AXUIElementSetAttributeValue(root,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
+    Thread.sleep(forTimeInterval:0.4)
+    submit("圈出 Increment")
+    _ = wait(root,"AXStaticText","Showing")
+    _ = wait(labRoot,"AXStaticText","Count 0")
+    print("PASS command resolved the prior app and showed the named control without pressing it")
+    submit("清除标注")
+    let slider = wait(labRoot,"AXScrollBar","")
+    let before = attr(slider,"AXValue") as? Double
+    submit("往下滚动")
+    _ = wait(root,"AXStaticText","verified by readback")
+    guard let before, let after = attr(slider,"AXValue") as? Double, after > before else { print("No scroll");exit(19) }
+    print("PASS one background scroll without a confirmation, independent readback",before,after)
+    exit(0)
+}
+key(31,flags:[.maskCommand,.maskShift])
+let w = wait(root,"AXWindow","Tandem")
 _ = wait(w,"AXStaticText","Apple Intelligence")
 _ = wait(w,"AXStaticText","Accessibility allowed")
 print("PASS packaged app launched, local planner and AX access")

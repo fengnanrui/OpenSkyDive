@@ -237,12 +237,12 @@ actor Desktop: WindowDriver {
         let area = bounds(window)
         var stack: [(AXUIElement,String)] = [(window,"")]
         var visited = 0
-        var truncated = false
+        var truncated = false, incompleteTree = false
         let start = ProcessInfo.processInfo.systemUptime
         while let (element,parent) = stack.popLast() {
             try Task.checkCancellation()
             guard ProcessInfo.processInfo.systemUptime - start < 5 else { throw Problem("The app is responding slowly. Try a simpler window.") }
-            if controls.count >= 80 || visited >= 240 { truncated = true; break }
+            if controls.count >= 80 || visited >= 240 { truncated = true; incompleteTree = true; break }
             visited += 1
             AXUIElementSetMessagingTimeout(element, 0.25)
             var owner: pid_t = 0
@@ -274,6 +274,7 @@ actor Desktop: WindowDriver {
             }
             let replace = (enabled || editableAreaWithoutEnabled(element,role:role,bundle:running.bundleIdentifier)) && ControlPolicy.canReplace(role: role, current: rawValue as? String) && writable(element)
             let scroll = role == kAXScrollBarRole && enabled && Double(value) != nil && writable(element)
+                    && string(element,kAXOrientationAttribute) != kAXHorizontalOrientationValue
             let focused = attribute(element,kAXFocusedAttribute) as? Bool == true
             if role != kAXWindowRole && (!label.isEmpty || !value.isEmpty || press || replace || scroll) {
                 let id = controls.count + 1
@@ -296,14 +297,14 @@ actor Desktop: WindowDriver {
             var count: CFIndex = 0
             if role == kAXScrollBarRole { continue }
             if AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute as CFString, &count) == .success, count > 0 {
-                if count > 100 { truncated = true }
+                if count > 100 { truncated = true; incompleteTree = true }
                 if AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, min(count, 100), &children) == .success,
                    let nodes = children as? [AXUIElement] {
                     let context = String((parent + "/" + role + (label.isEmpty ? "" : " " + String(label.prefix(32)))).suffix(120))
                     for (index,node) in nodes.enumerated().reversed() {
                         stack.append((node, context + "[\(index+1)]"))
                     }
-                }
+                } else { incompleteTree = true; truncated = true }
             }
         }
         if windows, let others = attribute(app,kAXWindowsAttribute) as? [AXUIElement] {
@@ -323,7 +324,7 @@ actor Desktop: WindowDriver {
         controls.append(Control(id:0,role:"Application",label:target.name,value:"Bring to front",press:false,replace:false,navigation:true))
         elements[0] = window
         return Capture(window: window, scene: SceneState(app: target.name, window: title, controls: controls,
-                                                        truncated: truncated), elements: elements)
+                                                        truncated: truncated, incompleteTree: incompleteTree ? true : nil), elements: elements)
     }
 }
 
