@@ -67,6 +67,169 @@ actor Desktop: WindowDriver {
 
     func forget(_ run: UUID) { snapshots.removeValue(forKey: run); navigating.remove(run) }
 
+    // Browser chrome and the previous tab are not an observation of the
+    // requested site. Only descend into a matching top-level web document.
+    private func browserNode(_ root: AXUIElement, pid: pid_t, limit: Int,
+                             withinPage: Bool = false,
+                             match: (AXUIElement,String) -> Bool) throws -> AXUIElement? {
+        var stack = [root]
+        let deadline = ContinuousClock.now.advanced(by:.seconds(3))
+        for _ in 0..<limit {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline, let node = stack.popLast() else { break }
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(node,&owner) == .success, owner == pid else { continue }
+            AXUIElementSetMessagingTimeout(node,0.2)
+            let role = string(node,kAXRoleAttribute)
+            guard !role.isEmpty, role != kAXToolbarRole, role != kAXTabGroupRole,
+                  attribute(node,"AXHidden") as? Bool != true else { continue }
+            if match(node,role) { return node }
+            guard role != "AXWebArea" || (withinPage && CFEqual(root,node)) else { continue }
+            var children: CFArray?
+            if AXUIElementCopyAttributeValues(node,kAXChildrenAttribute as CFString,0,80,&children) == .success,
+               let nodes = children as? [AXUIElement] {
+                stack.append(contentsOf:nodes.reversed())
+            }
+        }
+        return nil
+    }
+
+    // Chromium often exposes no AXScrollBar. Its clipped document elements
+    // still support AXScrollToVisible, which neither clicks nor sends keys.
+    func scrollPage(_ direction: Operation, target: Target, run: UUID, activity: DesktopActivity) async throws -> Bool {
+        let unavailable = Problem("No adjacent page content to scroll into view.")
+        guard direction == .scrollDown || direction == .scrollUp, Access.granted,
+              let running = NSRunningApplication(processIdentifier:target.id), running.launchDate == target.launched,
+              AppChoice.browsers.contains(running.bundleIdentifier ?? ""),
+              let window = snapshots[run]?[target]?.window,
+              let url = URL(string:string(window,kAXDocumentAttribute)), url.scheme == "https",
+              url.host != nil, url.user == nil, url.password == nil else { throw unavailable }
+        let app = AXUIElementCreateApplication(target.id)
+        AXUIElementSetMessagingTimeout(app,0.25)
+        guard let page = try browserNode(window,pid:target.id,limit:200,match:{
+            $1 == "AXWebArea" && attribute($0,kAXURLAttribute) as? URL == url
+        }), let viewport = bounds(page) else { throw unavailable }
+        func unchanged() -> Bool {
+            guard let current = attribute(app,kAXFocusedWindowAttribute), CFEqual(current,window),
+                  string(window,kAXDocumentAttribute) == url.absoluteString,
+                  attribute(page,kAXURLAttribute) as? URL == url, bounds(page) == viewport,
+                  !running.isTerminated, !activity.receivedInput else { return false }
+            return true
+        }
+        let down = direction == .scrollDown
+        var candidate: AXUIElement?
+        var textOnly: AXUIElement?
+        _ = try browserNode(page,pid:target.id,limit:650,withinPage:true) { node,role in
+            guard ["AXLink","AXStaticText","AXHeading"].contains(role),
+                  let box = bounds(node,includeClipped:true), box.width > 16,
+                  box.midX > viewport.minX + 0.2 * viewport.width, box.midX < viewport.maxX else { return false }
+            if box.height <= 1 && abs(box.minY - (down ? viewport.maxY : viewport.minY)) <= 1 {
+                if role == "AXStaticText" {
+                    if !down || textOnly == nil { textOnly = node }
+                } else { candidate = node }
+                return down && candidate != nil
+            }
+            // Ignore sticky headers when finding the start of the visible body.
+            return !down && (candidate != nil || textOnly != nil) && box.height > 1 &&
+                box.minY >= viewport.minY + viewport.height * 0.2 && viewport.intersects(box)
+        }
+        guard let candidate = candidate ?? textOnly, let before = bounds(candidate,includeClipped:true), before.height <= 1,
+              abs(before.minY - (down ? viewport.maxY : viewport.minY)) <= 1,
+              unchanged() else { throw unavailable }
+        try Task.checkCancellation()
+        guard AXUIElementPerformAction(candidate,"AXScrollToVisible" as CFString) == .success else { return false }
+        for _ in 0..<8 {
+            try await Task.sleep(for:.milliseconds(100))
+            guard unchanged() else { return false }
+            if let after = bounds(candidate), after.height > 1, viewport.intersects(after),
+               down ? after.midY < before.midY : after.midY > before.midY { return true }
+        }
+        return false
+    }
+
+    // A follow-up such as "搜索测试" can use a known site in the browser
+    // that was just in front. Never forward that tab's URL, query or content.
+    func searchSite(in target: Target) -> SiteSearch.Site? {
+        guard Access.granted, let running = NSRunningApplication(processIdentifier:target.id),
+              running.launchDate == target.launched, AppChoice.browsers.contains(running.bundleIdentifier ?? "") else { return nil }
+        let app = AXUIElementCreateApplication(target.id)
+        AXUIElementSetMessagingTimeout(app,0.25)
+        guard let window = attribute(app,kAXFocusedWindowAttribute),
+              CFGetTypeID(window) == AXUIElementGetTypeID(),
+              let url = URL(string:string(window as! AXUIElement,kAXDocumentAttribute)), url.scheme == "https",
+              url.port == nil, url.user == nil, url.password == nil else { return nil }
+        return SiteSearch.Site.allCases.first { url.host == $0.rawValue || url.host == $0.endpoint.host }
+    }
+
+    /// No address-bar typing, synthetic Return or retry of a write. An explicit
+    /// search goes by URL. A fill-only request may write one empty search box.
+    func checkSearch(_ search: SiteSearch, in target: Target, activity: DesktopActivity) async throws -> Bool {
+        guard Access.granted, let running = NSRunningApplication(processIdentifier:target.id),
+              running.launchDate == target.launched, AppChoice.browsers.contains(running.bundleIdentifier ?? "") else { return false }
+        let app = AXUIElementCreateApplication(target.id)
+        AXUIElementSetMessagingTimeout(app,0.25)
+        func address(_ node: AXUIElement, _ key: String) -> Bool {
+            let value = attribute(node,key)
+            guard let url = value as? URL ?? (value as? String).flatMap(URL.init(string:)) else { return false }
+            return search.matches(url)
+        }
+        func currentWindow() -> AXUIElement? {
+            guard running.isActive, !running.isTerminated,
+                  let window = attribute(app,kAXFocusedWindowAttribute),
+                  CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+            return (window as! AXUIElement)
+        }
+        func searchField(_ page: AXUIElement) throws -> AXUIElement? {
+            guard let root = attribute(page,kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+            for child in root.prefix(8) {
+                if let field = try browserNode(child,pid:target.id,limit:180,match:{ node,role in
+                    guard [kAXTextFieldRole,kAXTextAreaRole,kAXComboBoxRole].contains(role),
+                          safeToRead(node,role:role), attribute(node,kAXEnabledAttribute) as? Bool == true,
+                          let frame = bounds(node), let area = bounds(page), area.intersects(frame) else { return false }
+                    let id = string(node,"AXDOMIdentifier")
+                    if search.site == .baidu { return ["chat-textarea","kw"].contains(id) }
+                    if search.site == .google && id == "APjFqb" || search.site == .bing && id == "sb_form_q" { return true }
+                    return [kAXTitleAttribute,kAXDescriptionAttribute,kAXPlaceholderValueAttribute].contains {
+                        ["搜索","搜尋","search","搜索视频","search youtube"].contains(string(node,$0).lowercased())
+                    }
+                }) { return field }
+            }
+            return nil
+        }
+        let deadline = ContinuousClock.now.advanced(by:.seconds(14))
+        repeat {
+            try await Task.sleep(for:.milliseconds(180))
+            guard let window = currentWindow() else { return false }
+            if search.fillOnly && activity.receivedInput { return false }
+            guard address(window,kAXDocumentAttribute),
+                  let page = try browserNode(window,pid:target.id,limit:200,match:{
+                      $1 == "AXWebArea" && address($0,kAXURLAttribute)
+                  }) else { continue }
+            func stillHere() -> Bool {
+                guard let active = currentWindow(), CFEqual(active,window),
+                      address(window,kAXDocumentAttribute), address(page,kAXURLAttribute) else { return false }
+                return true
+            }
+            // Ad and analytics requests can keep AXLoaded false indefinitely.
+            // Require the same field in the same document across two reads.
+            guard let field = try searchField(page) else { continue }
+            try await Task.sleep(for:.milliseconds(200))
+            guard stillHere(), let fresh = try searchField(page), CFEqual(fresh,field) else { continue }
+            if !search.fillOnly {
+                if attribute(field,kAXValueAttribute) as? String == search.term && stillHere() { return true }
+                continue
+            }
+            guard writable(field),
+                  attribute(field,kAXValueAttribute) as? String == "", stillHere(), !activity.receivedInput else { return false }
+            try Task.checkCancellation()
+            guard AXUIElementSetAttributeValue(field,kAXValueAttribute as CFString,search.term as CFString) == .success else { return false }
+            try await Task.sleep(for:.milliseconds(350))
+            guard stillHere(), let verified = try searchField(page), CFEqual(verified,field) else { return false }
+            return attribute(verified,kAXValueAttribute) as? String == search.term
+        } while ContinuousClock.now < deadline
+        return false
+    }
+
     func apply(_ proposal: Proposal, target: Target, run: UUID, expected: SceneState) async throws {
         guard let item = try proposal.validate(in: expected),
               let before = snapshots[run]?[target], before.scene == expected,
@@ -172,12 +335,13 @@ actor Desktop: WindowDriver {
         return (value as? String) ?? (value as? NSNumber)?.stringValue ?? ""
     }
 
-    private func bounds(_ element: AXUIElement) -> CGRect? {
+    private func bounds(_ element: AXUIElement, includeClipped: Bool = false) -> CGRect? {
         guard let pos = attribute(element, kAXPositionAttribute), let size = attribute(element, kAXSizeAttribute),
               CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var p = CGPoint.zero, s = CGSize.zero
         guard AXValueGetValue(pos as! AXValue,.cgPoint,&p), AXValueGetValue(size as! AXValue,.cgSize,&s),
-              s.width > 0, s.height > 0, p.x.isFinite, p.y.isFinite, s.width.isFinite, s.height.isFinite else { return nil }
+              s.width > 0, (s.height > 0 || (includeClipped && s.height == 0)),
+              p.x.isFinite, p.y.isFinite, s.width.isFinite, s.height.isFinite else { return nil }
         return CGRect(origin:p,size:s).integral
     }
 

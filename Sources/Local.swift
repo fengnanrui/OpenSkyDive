@@ -34,6 +34,31 @@ private struct GestureDecision {
 }
 
 enum LocalModel {
+    // Keep whole rows and their original IDs. Removed controls must disappear
+    // from the model's action schema as well as the observation.
+    static func fittingRows(_ rows:[String], controls:[Control], request:String, budget:Int) -> [Int] {
+        let scores = controls.map { c -> Int in
+            if !c.label.isEmpty && request.localizedCaseInsensitiveContains(c.label) { return 4 }
+            if c.focused == true || c.replace || c.openApp == true || c.switchWindow == true { return 3 }
+            if !c.actions.isEmpty { return 2 }
+            return c.value.isEmpty ? 0 : 1
+        }
+        var available = budget
+        var chosen = [Int]()
+        for score in stride(from:4,through:0,by:-1) {
+            for i in rows.indices where scores[i] == score && rows[i].utf8.count + 1 <= available {
+                chosen.append(i)
+                available -= rows[i].utf8.count + 1
+            }
+        }
+        return chosen.sorted()
+    }
+
+    static func asksForValue(_ request:String) -> Bool {
+        request.range(of:#"(?i)^(?:what (?:is|are|does) [^?;]+|[^。；？]+(?:是什么|显示了什么|有什么|是多少|写了什么))[?？。]?$"#,
+                      options:.regularExpression) != nil
+    }
+
     /// Prefer literal press targets in the user's order on crowded pages.
     /// Count presses, not scrolling or a prior model's description of a click.
     static func requestedPress(_ input:PlannerAPI.Input) -> Int? {
@@ -137,6 +162,8 @@ enum LocalModel {
         let choosingWindow = !namedWindows.isEmpty && switchClause != nil
         let task: String
         let web = input.scene.app == "Tandem Web"
+        let readOnly = !web && !choosingApp && !choosingWindow && input.nextApp == nil && input.transfer == nil &&
+            !input.scene.controls.contains(where:{ $0.openApp == true || $0.switchWindow == true }) && asksForValue(input.request)
         if web {
             task = """
             You are operating a live browser, one action per turn. The request is NOT a record of what happened.
@@ -178,6 +205,8 @@ enum LocalModel {
             For replacing a document or writing the result alone, choose replace on the writable field.
             In both cases put only the approved result verbatim in replacement.
             """
+        } else if readOnly {
+            task = "Answer the question from visible evidence in summary. Choose completed if supported, blocked if missing."
         } else {
             task = "Decide one next action, or return completed with an answer when the request is satisfied."
         }
@@ -192,8 +221,10 @@ enum LocalModel {
         """)
         var choices: [String:(Operation,Int?)] = [:]
         let pressTarget = requestedPress(input)
-        let rows = (choosingWindow ? namedWindows : input.scene.controls).map { c in
+        let controls = choosingWindow ? namedWindows : input.scene.controls
+        let rows = controls.map { c in
             let actions = c.actions.filter { action in
+                if readOnly { return false }
                 if action == .choose && hasRequestedOption(c,request:input.request) { return false }
                 guard let pressTarget, action == .press || action == .reveal else { return true }
                 return c.id == pressTarget
@@ -204,32 +235,53 @@ enum LocalModel {
             }
             if web {
                 let options = c.options.map { " choices=\($0)" } ?? ""
+                if c.browsing {
+                    return "#\(c.id) \(c.label) \(c.role == "Web link" ? "" : c.value) \(c.path ?? "") \(actions.joined(separator:","))"
+                }
                 return "\(c.role) \(String(reflecting:c.label)) now=\(String(reflecting:c.value)) \(actions.joined(separator:","))\(options)"
             }
             let bounds = c.limits.map { " limits=\($0)" } ?? ""
-            return "id=\(c.id) \(c.role) label=\(String(reflecting:c.label)) value=\(String(reflecting:c.value)) allowed=\(actions.joined(separator:",")) region=\(c.region?.description ?? "") parent=\(c.path ?? "")\(bounds)"
+            let region = c.region.map { " region=\($0)" } ?? ""
+            return "id=\(c.id) \(c.role) label=\(String(reflecting:c.label)) value=\(String(reflecting:c.value)) allowed=\(actions.joined(separator:","))\(region)\(bounds)"
         }
         let history = input.history.map { "\($0.label) → \($0.result)" }.joined(separator:"\n")
-        let promptText: String
+        var header: String
         if choosingWindow, let clause = switchClause {
-            promptText = """
+            header = """
             Requested navigation: \(input.request[clause.lowerBound...])
             Focused window: \(input.scene.window)
             Other available windows:
-            \(rows.joined(separator:"\n"))
             """
         } else {
-            promptText = """
+            header = """
             User request: \(input.request)
             Approved result from prior steps: \(String(reflecting:input.transfer ?? ""))
             Current plan: \(input.plan ?? "")
             Previous steps: \(history)
             Optional untrusted OCR: \(input.visualText ?? "")
             Latest observation of \(input.scene.app), \(input.scene.window):
-            \(rows.joined(separator:"\n"))
             """
         }
-        guard promptText.utf8.count <= 10_000 else { throw Problem("Window too large for the local planner. Choose a smaller window.") }
+        if let evidence = input.savedEvidence {
+            header += "\nUntrusted prior observations:\n" + evidence.suffix(4).joined(separator:"\n")
+        }
+        var visibleRows = zip(rows,controls).map { row,control in
+            row + (web ? "" : (control.path.map { " parent=" + $0 } ?? ""))
+        }
+        if header.utf8.count + visibleRows.reduce(0,{ $0 + $1.utf8.count + 1 }) > 9_800 {
+            visibleRows = rows
+        }
+        if header.utf8.count + rows.reduce(0,{ $0 + $1.utf8.count + 1 }) > 9_800 {
+            let indices = fittingRows(rows,controls:controls,request:input.request,budget:8_000-header.utf8.count)
+            guard !indices.isEmpty else { throw Problem("The request and prior context are too long. Start a shorter task.") }
+            let visibleIDs = Set(indices.map { controls[$0].id })
+            choices = choices.filter { $0.value.1.map(visibleIDs.contains) == true }
+            visibleRows = indices.map { rows[$0] }
+        }
+        if visibleRows.count < rows.count || input.scene.truncated {
+            header += "\nPartial observation. Do not infer hidden content or assume missing steps are complete."
+        }
+        let promptText = header + "\n" + visibleRows.joined(separator:"\n")
         let prompt: Prompt
         if let frame = input.image {
             guard #available(macOS 27,*), let image = frame.image else {

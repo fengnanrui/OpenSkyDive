@@ -15,6 +15,18 @@ struct Runtime {
     private var accepted = [Review]()
     private(set) var pending: Review?
     private(set) var transfer: String?
+    private var evidence = [String]()
+
+    mutating func remember(_ ids:[Int], from scene:SceneState) {
+        for id in ids.prefix(4) {
+            guard let row = scene.controls.first(where:{ $0.id == id && $0.browsing }) else { continue }
+            let fact = [row.label,row.value,row.path ?? ""].filter{ !$0.isEmpty }.joined(separator:" · ")
+            guard !Policy.sensitive(fact) else { continue }
+            let entry = "\(scene.window) — \(fact.prefix(300))"
+            if !evidence.contains(entry) { evidence.append(entry) }
+        }
+        evidence = Array(evidence.suffix(10))
+    }
 
     mutating func switched(_ review: Review, to destination: Target) {
         accepted.append(review)
@@ -37,11 +49,13 @@ struct Runtime {
         let uncertainWrite: Bool
     }
 
-    mutating func reconcile(_ scene: SceneState, request: String, observed: Target? = nil, rebuiltSelection: Bool = false) -> Outcome? {
+    mutating func reconcile(_ scene: SceneState, request: String, observed: Target? = nil, rebuiltSelection: Bool = false, visited:Bool = false) -> Outcome? {
         guard let last = pending else { return nil }
         let verified: Bool
         if last.proposal.operation == .openApp {
             verified = activatedApp != nil && activatedApp == observed && scene.app == observed?.name
+        } else if last.item.browsing && last.proposal.operation == .press {
+            verified = visited
         } else {
             verified = ResultCheck.verified(last, after:scene)
         }
@@ -88,6 +102,7 @@ struct Runtime {
             recent = [Turn(operation:.unverified,label:"Earlier steps",
                            result:"\(history.count-8) earlier actions omitted. Verify the current state.")] + Array(history.suffix(8))
         }
-        return PlannerAPI.Input(request:request,scene:scene,history:recent,plan:plan,visualText:visual,nextApp:next?.name,transfer:transfer,image:image)
+        return PlannerAPI.Input(request:request,scene:scene,history:recent,plan:plan,visualText:visual,nextApp:next?.name,transfer:transfer,image:image,
+                                savedEvidence:evidence.isEmpty ? nil : evidence)
     }
 }

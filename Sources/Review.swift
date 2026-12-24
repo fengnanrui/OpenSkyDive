@@ -205,8 +205,12 @@ struct SharePreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(session.provider.local ? "Use this observation on device?" : "Share this observation once?", systemImage: "network").font(.headline)
-            if session.canContinueLocally && omitted.isEmpty {
+            Label(session.provider.local ? "Use this observation on device?" : continuous ? "Share public pages for this task?" : "Share this observation once?", systemImage: "network").font(.headline)
+            if session.researching && omitted.isEmpty {
+                Toggle(session.provider.local ? "Continue locally on this public site." :
+                       "Share updated text and links on this site with this model for this task. Follow eligible links automatically.",isOn:$continuous)
+                    .fixedSize(horizontal:false,vertical:true).disabled(!armed)
+            } else if session.canContinueLocally && omitted.isEmpty {
                 Toggle("Continue locally · read updated controls here, auto-scroll, focus or expand. Review writes and clicks.",isOn:$continuous)
                     .fixedSize(horizontal:false,vertical:true).disabled(!armed)
             }

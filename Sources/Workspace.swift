@@ -264,8 +264,16 @@ struct LaunchCard: View {
                         .fixedSize(horizontal:false,vertical:true)
                 }
             }
-            Text(zh ? "只打开一次，不读取窗口，也不会把请求发送给模型。" :
-                    "Opens once. No window access or model call.").foregroundStyle(.secondary)
+            if let search = launch.search {
+                Text(search.fillOnly ? (zh ? "只填入搜索框，不提交" : "Fill without submitting") :
+                     (zh ? "在网站搜索" : "Search on site"))
+                Text(verbatim:search.term).textSelection(.enabled)
+                Text(zh ? "本机核对页面和搜索框。网站可能接收输入联想。" :
+                     "Checks the page and field locally. The site may receive suggestions as you type.").foregroundStyle(.secondary)
+            } else {
+                Text(zh ? "只打开一次，不读取窗口，也不会把请求发送给模型。" :
+                        "Opens once. No window access or model call.").foregroundStyle(.secondary)
+            }
             HStack {
                 Button(zh ? "返回修改" : "Edit request") { session.stop(rejected:true) }
                 Spacer()

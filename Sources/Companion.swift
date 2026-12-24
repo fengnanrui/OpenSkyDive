@@ -341,10 +341,10 @@ private final class ReplyPanel: NSPanel {
             }
             issue = ""
             session.draft = words
-            session.start(spoken:true, since:inputBaseline)
+            session.start(entry:.spoken, since:inputBaseline)
         } else if session.phase == .paused {
             do {
-                try session.redirect(words,continueLocal:grant)
+                try session.redirect(words,continueLocal:grant,entry:.spoken)
                 issue = ""
             } catch { issue = error.localizedDescription }
         } else if !commands { reply = words }
@@ -405,11 +405,11 @@ private final class ReplyPanel: NSPanel {
         guard !voice.listening else { issue = "Finish dictation before continuing."; return }
         silence()
         do {
-            if session.phase.active { try session.redirect(reply) }
+            if session.phase.active { try session.redirect(reply,entry:.typed) }
             else {
                 guard session.draft.isEmpty else { throw Problem("Finish the existing draft first.") }
                 session.draft = reply
-                session.start()
+                session.start(entry:.typed)
             }
             reply = ""
             issue = ""

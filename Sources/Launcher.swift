@@ -345,7 +345,7 @@ struct CommandBar: View {
             voice.start { words in
                 guard empty, !session.phase.active, !Conversation.isStop(words) else { return }
                 session.draft = words
-                session.start(spoken:true)
+                session.start(entry:.spoken)
             }
         }
     }
@@ -368,7 +368,7 @@ struct CommandBar: View {
                     guard !listening else { return }
                     voice.issue = ""
                     chat.issue = ""
-                    session.start()
+                    session.start(entry:.typed)
                 }
             Button(action:dictate) {
                 Image(systemName:listening ? "stop.circle.fill" : "mic")

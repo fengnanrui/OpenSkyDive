@@ -20,14 +20,14 @@ enum Policy {
     static func automatic(_ review: Review, web: Bool) -> Bool {
         guard review.risk == .regular else { return false }
         let op = review.proposal.operation, item = review.item
-        if web { return op == .reveal || op == .expand }
+        if web { return op == .reveal || op == .expand || (op == .press && item.browsing && item.role == "Web link") }
         return (op == .focus && item.canFocus == true) ||
                ([.scrollDown,.scrollUp].contains(op) && item.scroll == true)
     }
 
     static func check(_ p: Proposal, _ c: Control, in scene: SceneState) throws -> Risk {
         let label = c.label + " " + c.value
-        if scene.controls.contains(where: { $0.id != c.id && $0.label == c.label && $0.role == c.role &&
+        if !c.browsing && scene.controls.contains(where: { $0.id != c.id && $0.label == c.label && $0.role == c.role &&
                 $0.value == c.value && ($0.frame == nil || c.frame == nil || $0.frame == c.frame) }) {
             throw Problem("Cannot distinguish multiple matching targets.")
         }
@@ -37,7 +37,8 @@ enum Policy {
             throw Problem("Local policy blocked a protected action or sensitive value.")
         }
         let serious = (p.operation == .expand ? c.label : label).range(of: "(?i)(send|post|publish|confirm|save|delete|erase|remove|pay|buy|purchase|transfer|submit|order|share|upload|checkout|install|close|quit|trash|accept|approve|continue|allow|发送|删除|保存|付款|支付|提交|发布|购买|转账|清空|同意|确认|允许)", options: .regularExpression) != nil
-        let modifiesControl = [.choose, .dragAcross, .handoff, .check, .uncheck, .setSlider, .openApp, .switchWindow].contains(p.operation) || p.operation.pointer || (c.role.hasPrefix("Web ") && (p.operation.writesText || p.operation == .press))
+        let publicLink = c.browsing && c.role == "Web link" && p.operation == .press
+        let modifiesControl = [.choose, .dragAcross, .handoff, .check, .uncheck, .setSlider, .openApp, .switchWindow].contains(p.operation) || p.operation.pointer || (c.role.hasPrefix("Web ") && (p.operation.writesText || (p.operation == .press && !publicLink)))
         return modifiesControl || serious || (p.operation.writesText && !c.value.isEmpty) ? .consequential : .regular
     }
 }

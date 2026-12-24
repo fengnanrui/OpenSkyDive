@@ -1,6 +1,13 @@
 import AppKit
+let installedLaunch = CommandLine.arguments.last == "installed-launch"
+let installedSearch = CommandLine.arguments.last == "installed-search"
+let installed = installedLaunch || installedSearch || CommandLine.arguments.last == "installed"
 let pid = pid_t(CommandLine.arguments[1])!
-guard let app = NSRunningApplication(processIdentifier:pid), app.bundleIdentifier == "local.tandem.mac", app.executableURL?.path == FileManager.default.currentDirectoryPath + "/.build/Tandem.app/Contents/MacOS/Tandem" else {exit(1)}
+let binary = "/Tandem.app/Contents/MacOS/Tandem"
+let build = FileManager.default.currentDirectoryPath + "/.build"
+guard let app = NSRunningApplication(processIdentifier:pid), app.bundleIdentifier == "local.tandem.mac",
+      app.executableURL?.path == (installed ? "/Applications" : build) + binary,
+      !installed || FileManager.default.contentsEqual(atPath:build+binary,andPath:"/Applications"+binary) else {exit(1)}
 let root = AXUIElementCreateApplication(pid)
 func attr(_ node:AXUIElement,_ name:String)->AnyObject? {
     var val:CFTypeRef?
@@ -11,12 +18,17 @@ let labPID = pid_t(CommandLine.arguments[2])!
 let web = CommandLine.arguments.last == "web"
 let pointer = CommandLine.arguments.last == "pointer"
 let launch = CommandLine.arguments.last == "launch"
-let cross = CommandLine.arguments.count == 4 && !pointer && !web && !launch
-guard let lab = NSRunningApplication(processIdentifier:labPID),
+let cross = CommandLine.arguments.count == 4 && !pointer && !web && !launch && !installed
+let sourceName: String
+if installedSearch {
+    sourceName = ""
+} else {
+    guard let lab = NSRunningApplication(processIdentifier:labPID),
       pointer ? lab.executableURL?.path == FileManager.default.currentDirectoryPath + "/.build/pilot/CanvasTrial.app/Contents/MacOS/CanvasTrial" :
       cross ? lab.bundleIdentifier == "com.apple.Preview" :
           lab.executableURL?.path == FileManager.default.currentDirectoryPath + "/.build/check/Lab" else {exit(2)}
-let sourceName = lab.localizedName! + " · " + String(labPID)
+    sourceName = lab.localizedName! + " · " + String(labPID)
+}
 func label(_ node:AXUIElement) -> String {
     [attr(node,"AXDescription"),attr(node,"AXTitle"),attr(node,"AXValue")].compactMap{$0 as? String}.joined(separator:" ")
 }
@@ -59,24 +71,123 @@ func key(_ code:CGKeyCode, flags:CGEventFlags = []) {
     }
     Thread.sleep(forTimeInterval:0.45)
 }
+if installed {
+    guard let windows = attr(root,"AXWindows") as? [AXUIElement], windows.count == 1,
+          let idle = find(windows[0],"AXTextField",""), attr(idle,"AXValue") as? String == "",
+          find(windows[0],"AXButton","Dictate") != nil else {print("Expected an empty, idle command bar");exit(21)}
+    if installedLaunch || installedSearch {
+        _ = AXUIElementSetAttributeValue(root,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
+        Thread.sleep(forTimeInterval:0.4)
+    }
+}
 let bar = wait(root,"AXWindow","Control computer")
 let input = wait(bar,"AXTextField","")
 _ = wait(bar,"AXButton","Dictate")
-guard attr(input,"AXFocused") as? Bool == true, find(root,"AXRadioButton","Live Mac") == nil else {
+guard (installed && !installedLaunch) || attr(input,"AXFocused") as? Bool == true, find(root,"AXRadioButton","Live Mac") == nil else {
     print("FAIL startup should focus only the command field");exit(11)
 }
-print("PASS compact startup with focused field and microphone, workspace hidden")
+print("PASS compact command bar and microphone, workspace hidden")
+func submit(_ command:String) {
+    let entry = wait(root,"AXTextField","")
+    _ = AXUIElementSetAttributeValue(entry,kAXFocusedAttribute as CFString,kCFBooleanTrue)
+    guard AXUIElementSetAttributeValue(entry,kAXValueAttribute as CFString,command as CFString) == .success else {exit(16)}
+    Thread.sleep(forTimeInterval:0.25)
+    if installedSearch {
+        guard attr(entry,"AXValue") as? String == command, attr(entry,"AXFocused") as? Bool == true else {
+            print("FAIL command changed before Return"); exit(31)
+        }
+        print("Return",command)
+    }
+    key(36)
+}
+if installedSearch {
+    // Explicit online test. Only post Return to Tandem. Never grant a review.
+    func foundTerm(_ window:AXUIElement, host:String, path:String) -> Bool {
+        var stack = [(window,false)]
+        for _ in 0..<800 {
+            guard let (node,inside) = stack.popLast() else { break }
+            let role = attr(node,"AXRole") as? String
+            if role == "AXToolbar" { continue }
+            if role == "AXWebArea" {
+                guard !inside, let url = attr(node,"AXURL") as? URL, url.scheme == "https",
+                      url.host == host, url.path == path else { continue }
+            }
+            if inside, ["AXTextField","AXTextArea","AXComboBox"].contains(role ?? ""),
+               attr(node,"AXValue") as? String == "测试" { return true }
+            let children = attr(node,"AXChildren") as? [AXUIElement] ?? []
+            stack += children.reversed().map { ($0,inside || role == "AXWebArea") }
+        }
+        return false
+    }
+    for (command,host,path,status) in [
+        ("打开edge浏览器，访问baidu.com。搜索框输入测试","www.baidu.com","/","已填入搜索框，未提交"),
+        ("进入edge，进入youtube，搜索测试","www.youtube.com","/results","已核对搜索页和关键词")
+    ] {
+        guard find(bar,"AXButton","Dictate") != nil, let field = find(bar,"AXTextField",""),
+              attr(field,"AXValue") as? String == "" else { exit(21) }
+        _ = AXUIElementSetAttributeValue(root,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
+        Thread.sleep(forTimeInterval:0.4)
+        guard attr(root,"AXFrontmost") as? Bool == true else { exit(27) }
+        submit(command)
+        let deadline = Date().addingTimeInterval(22)
+        while find(bar,"AXStaticText",status) == nil {
+            guard Date() < deadline, find(bar,"AXStaticText","Review action") == nil,
+                  find(bar,"AXStaticText","Review access") == nil else {
+                print("FAIL no verified result or unexpected approval",host); exit(28)
+            }
+            Thread.sleep(forTimeInterval:0.1)
+        }
+        guard let edge = NSRunningApplication.runningApplications(withBundleIdentifier:"com.microsoft.edgemac").first,
+              attr(AXUIElementCreateApplication(edge.processIdentifier),"AXFrontmost") as? Bool == true,
+              let current = attr(AXUIElementCreateApplication(edge.processIdentifier),"AXFocusedWindow"),
+              let address = attr(current as! AXUIElement,"AXDocument") as? String,
+              let url = URLComponents(string:address), url.scheme == "https", url.host == host, url.path == path,
+              path == "/" ? url.query == nil : url.queryItems?.contains(URLQueryItem(name:"search_query",value:"测试")) == true
+        else { print("FAIL Edge URL or active window");exit(29) }
+        guard foundTerm(current as! AXUIElement,host:host,path:path) else {
+            print("FAIL independent Edge field readback",host);exit(30)
+        }
+        print("PASS installed command bar, no review, Edge document and field verified",host,path,status)
+    }
+    exit(0)
+}
+func targetLab() {
+    let labRoot = AXUIElementCreateApplication(labPID)
+    let moved = AXUIElementSetAttributeValue(labRoot,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.6))
+    guard attr(labRoot,kAXFrontmostAttribute) as? Bool == true else { print("Trial is not active",moved.rawValue); exit(18) }
+    _ = AXUIElementSetAttributeValue(root,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
+    Thread.sleep(forTimeInterval:0.4)
+}
+if installedLaunch {
+    let calculator = "com.apple.calculator"
+    guard NSRunningApplication.runningApplications(withBundleIdentifier:calculator).isEmpty else {
+        print("Calculator already open, leaving it alone"); exit(22)
+    }
+    submit("打开计算器")
+    _ = wait(bar,"AXStaticText","Verified the active app",seconds:8)
+    guard let opened = NSRunningApplication.runningApplications(withBundleIdentifier:calculator).first,
+          opened.bundleURL?.path == "/System/Applications/Calculator.app", opened.isActive else {
+        print("Calculator was not in front");exit(23)
+    }
+    print("PASS typed Return opened real Calculator with no approval, PID",opened.processIdentifier)
+    opened.terminate()
+    Thread.sleep(forTimeInterval:0.5)
+    targetLab()
+    submit("What is the value of the Title field in this window?")
+    _ = wait(bar,"AXStaticText","Before",seconds:50)
+    print("PASS typed Return read the project fixture with the Apple model without manual sharing")
+}
 if launch {
     let w = bar
-    let draft = "去 youtube 打开 ishowspeed 的主页，用 edge"
+    let draft = "用 Safari 打开 https://example.org/guide"
     guard AXUIElementSetAttributeValue(input,kAXValueAttribute as CFString,draft as CFString) == .success else {exit(6)}
     Thread.sleep(forTimeInterval:0.3)
     key(36)
-    _ = wait(w,"AXStaticText","https://www.youtube.com/@ishowspeed")
-    _ = wait(w,"AXStaticText","Microsoft Edge.app")
-    _ = wait(w,"AXButton","用 Microsoft Edge 打开")
-    _ = wait(w,"AXStaticText","尚未核实")
-    print("PASS packaged app, blank target and Chinese request → review specific browser and inferred handle")
+    _ = wait(w,"AXStaticText","https://example.org/guide")
+    _ = wait(w,"AXStaticText","Safari.app")
+    _ = wait(w,"AXButton","用 Safari 打开")
+    print("PASS packaged app, arbitrary HTTPS path still requires review")
     press(wait(w,"AXButton","返回修改"))
     let restored = wait(w,"AXTextField","")
     guard attr(restored,"AXValue") as? String == draft else { print("Draft lost"); exit(12) }
@@ -91,24 +202,13 @@ if launch {
     let reopened = wait(root,"AXTextField","")
     guard attr(reopened,"AXValue") as? String == draft, attr(reopened,"AXFocused") as? Bool == true else {exit(15)}
     print("PASS Return, edit, Esc, reopen with exact draft. No browser dispatch")
-    func submit(_ command:String) {
-        let entry = wait(root,"AXTextField","")
-        _ = AXUIElementSetAttributeValue(entry,kAXFocusedAttribute as CFString,kCFBooleanTrue)
-        guard AXUIElementSetAttributeValue(entry,kAXValueAttribute as CFString,command as CFString) == .success else {exit(16)}
-        Thread.sleep(forTimeInterval:0.25)
-        key(36)
-    }
     submit("留个便签：下周复查")
     _ = wait(root,"AXStaticText","下周复查")
     submit("清除标注")
     guard find(root,"AXStaticText","下周复查") == nil else { print("Note still visible"); exit(17) }
     print("PASS screen note created and cleared without writing to a file")
     let labRoot = AXUIElementCreateApplication(labPID)
-    let moved = AXUIElementSetAttributeValue(labRoot,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
-    RunLoop.current.run(until:Date().addingTimeInterval(0.6))
-    guard attr(labRoot,kAXFrontmostAttribute) as? Bool == true else { print("Trial is not active",moved.rawValue); exit(18) }
-    _ = AXUIElementSetAttributeValue(root,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
-    Thread.sleep(forTimeInterval:0.4)
+    targetLab()
     submit("圈出 Increment")
     _ = wait(root,"AXStaticText","Showing")
     _ = wait(labRoot,"AXStaticText","Count 0")
@@ -122,7 +222,12 @@ if launch {
     print("PASS one background scroll without a confirmation, independent readback",before,after)
     exit(0)
 }
-key(31,flags:[.maskCommand,.maskShift])
+if installed && !installedLaunch {
+    guard let menu = attr(root,"AXMenuBar") else {exit(26)}
+    press(wait(menu as! AXUIElement,"AXMenuItem","Open workspace"))
+} else {
+    key(31,flags:[.maskCommand,.maskShift])
+}
 let w = wait(root,"AXWindow","Tandem")
 _ = wait(w,"AXStaticText","Apple Intelligence")
 _ = wait(w,"AXStaticText","Accessibility allowed")
@@ -176,13 +281,26 @@ if cross {
     print("PASS selected isolated Preview and TextEdit")
 }
 let field = wait(w,"AXTextField","")
-let request = pointer ? "Click the red circle." : cross ? "Read the bar chart. Pass the name of the region with the tallest bar to the next app, then write that name alone in the document." : "Replace the Title field with just the word Orchid."
+let request = installed ? "Inspect the test window." : pointer ? "Click the red circle." : cross ? "Read the bar chart. Pass the name of the region with the tallest bar to the next app, then write that name alone in the document." : "Replace the Title field with just the word Orchid."
 _ = AXUIElementSetAttributeValue(field,kAXFocusedAttribute as CFString,kCFBooleanTrue)
 guard AXUIElementSetAttributeValue(field,kAXValueAttribute as CFString,request as CFString) == .success else {exit(6)}
 Thread.sleep(forTimeInterval:0.5)
 press(wait(w,"AXButton","Inspect"))
 let plan = wait(w,"AXButton","Plan locally")
 Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.5)
+if installed {
+    _ = wait(w,"AXStaticText","Tandem Lab")
+    press(wait(w,"AXButton","Window image"))
+    _ = wait(w,"AXButton","Enlarge",seconds:12)
+    let image = wait(w,"AXCheckBox","Use every visible pixel")
+    guard attr(image,"AXValue") as? Int == 0 else { print("Image sharing was enabled");exit(24) }
+    print("PASS installed Tandem captured and decoded the selected fixture only, image not shared")
+    press(wait(w,"AXButton","Stop"))
+    guard let close = attr(w,"AXCloseButton") else {print("Missing workspace close button");exit(25)}
+    press(close as! AXUIElement)
+    _ = wait(root,"AXWindow","Control computer")
+    exit(0)
+}
 if pointer {
     _ = wait(w,"AXStaticText","Color Board")
     press(wait(w,"AXButton","Window image"))

@@ -4,6 +4,63 @@ import Combine
 struct SignInRequired: Error {}
 struct PageBusy: Error {}
 
+/// A fresh, address-scoped research session. Never infer an origin from a model
+/// reply, the front browser or a link to a second site.
+enum PublicWebTask {
+    static func destination(_ text: String) -> URL? {
+        guard let url = DirectOpen.pageURL(text), let host = url.host?.lowercased(),
+              !["local","localhost","internal","lan","home","corp","onion","arpa"].contains(host.components(separatedBy:".").last ?? ""),
+              !host.hasSuffix(".localtest.me"), !host.hasSuffix(".nip.io"), !host.hasSuffix(".sslip.io"),
+              !url.path.contains("//"), !url.path.contains("@"),
+              url.path.range(of:#"(?i)(?:^|[/._~-])(?:log[-_]?out|log[-_]?in|sign[-_]?(?:in|out|up)|register|session|auth|oauth|account|admin|password|cart|checkout|delete|remove|buy|pay|purchase|order|send|submit|confirm|edit|create|add|accept|activate|unsubscribe|subscribe|download|install|reset|redirect|token)(?:[/._~-]|$)"#,options:.regularExpression) == nil,
+              url.path.range(of:#"(?i)/update(?:[/._~-]|$)"#,options:.regularExpression) == nil,
+              ["","htm","html"].contains(url.pathExtension.lowercased()) else { return nil }
+        // WebKit canonicalizes a bare origin to a slash before committing it.
+        if url.path.isEmpty { return URL(string:text + "/") }
+        return url
+    }
+
+    static func start(_ request: String) -> URL? {
+        // Require a positive opening instruction or a leading URL followed by a task.
+        let prefix = #"(?i)^(?:(?:请|帮我|请帮我|please\s+)?(?:打开|从|访问|进入|在|查看|去|浏览|(?:open|visit|on|from|at|browse|go to)\s+)\s*)?"#
+        guard let span = request.range(of:"https://"),
+              String(request[..<span.lowerBound]).range(of:prefix + #"\z"#,options:.regularExpression) != nil,
+              let end = request[span.upperBound...].firstIndex(where:{ $0.isWhitespace || "，。；、,".contains($0) }),
+              let url = destination(String(request[span.lowerBound..<end])),
+              request[end...].contains(where: { $0.isLetter }),
+              request[end...].range(of:#"(?i)(?:https?://|\b(?:edge|safari|firefox|chrome)\b|浏览器|(?:不要|别|禁止|勿)(?:打开|访问|发送|联网)|(?:don['’]t|do not|never)\s+(?:open|visit|browse|send))"#,options:.regularExpression) == nil else { return nil }
+        return url
+    }
+
+    // Some servers emit absolute HTTP Location headers behind an HTTPS proxy.
+    // Accept only an added slash on the original path. Never load the header.
+    static func canonical(_ url:URL, location:String) -> URL? {
+        let slash = url.absoluteString + "/"
+        guard !url.absoluteString.hasSuffix("/"), let result = destination(slash),
+              location == slash || location == "http://" + slash.dropFirst(8) ||
+              location == url.path + "/" else { return nil }
+        return result
+    }
+
+    static func resolveLink(_ url:URL) async throws -> URL {
+        guard url.pathExtension.isEmpty, !url.absoluteString.hasSuffix("/") else { return url }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        let session = URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url:url,timeoutInterval:8)
+        request.httpMethod = "HEAD"
+        let (_,response) = try await session.data(for:request)
+        guard let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) else { return url }
+        guard [301,302,307,308].contains(http.statusCode),
+              let location = http.value(forHTTPHeaderField:"Location"),
+              let direct = canonical(url,location:location) else { throw Problem("Link redirected outside its exact path.") }
+        return direct
+    }
+}
+
 @MainActor private final class FrameRelay: NSObject, WKScriptMessageHandler {
     weak var owner: WebDesk?
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -28,6 +85,19 @@ struct PageBusy: Error {}
     private var targetFrame: Surface? { surfaces.first { $0.id == selection } }
     private var parentURL: URL?
     private var observedFrame: String?
+    private var researchURL: URL?
+    private var pendingVisit: (id:UUID, document:UUID, url:URL)?
+    private var expectedLoad: WKNavigation?
+    private var committedLoad: WKNavigation?
+    private var researching: Bool { researchURL != nil }
+
+    func verifiedVisit(_ review: Review?) -> Bool {
+        defer { pendingVisit = nil }
+        guard let review, let visit = pendingVisit, visit.id == review.id,
+              visit.document != document, committedLoad != nil, committedLoad === expectedLoad,
+              view?.url == visit.url, researchURL == visit.url else { return false }
+        return true
+    }
 
     private func invalidate() {
         scope = UUID()
@@ -49,7 +119,7 @@ struct PageBusy: Error {}
     }
 
     func beginSignIn() {
-        guard origin != nil, view != nil else { return }
+        guard origin != nil, view != nil, !researching else { return }
         manual = true
         NotificationCenter.default.post(name:Notification.Name("TandemStopVoice"),object:nil)
         selection = nil
@@ -76,6 +146,10 @@ struct PageBusy: Error {}
         window?.orderOut(nil)
         view = nil
         origin = nil
+        researchURL = nil
+        pendingVisit = nil
+        expectedLoad = nil
+        committedLoad = nil
         manual = false
         currentSite = ""
         blocked = ""
@@ -115,6 +189,7 @@ struct PageBusy: Error {}
     """#
 
     private func allows(_ url: URL?, main:Bool) -> Bool {
+        if let researchURL { return main && url == researchURL && Self.site(url) == origin }
         guard let origin else { return url?.absoluteString == "about:blank" }
         guard let site = Self.site(url) else { return false }
         if site == origin { return true }
@@ -151,19 +226,28 @@ struct PageBusy: Error {}
         return "https://" + host.lowercased() + (url.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? "")
     }
 
-    func open(_ address: String, login:String = "", frames:String = "", privateStart:Bool = false) throws {
+    func open(_ address: String, login:String = "", frames:String = "", privateStart:Bool = false, research:Bool = false) throws {
         let url = URL(string:address)
         guard address.isEmpty || Self.site(url) != nil else { throw Problem("Enter an HTTPS page or leave blank for the offline sample.") }
         let auth = try Self.sites(login), embedded = try Self.sites(frames)
+        if research {
+            guard url != nil, PublicWebTask.destination(address) == url, auth.isEmpty, embedded.isEmpty, !privateStart
+            else { throw Problem("Use one public HTTPS page without a login, query or fragment.") }
+        }
         guard auth.isDisjoint(with:embedded) else { throw Problem("Keep identity providers out of the frame list.") }
         clear()
         origin = Self.site(url)
+        researchURL = research ? url : nil
         manual = privateStart && origin != nil
         if manual { NotificationCenter.default.post(name:Notification.Name("TandemStopVoice"),object:nil) }
         loginSites = auth
         frameSites = embedded
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        if research {
+            config.defaultWebpagePreferences.allowsContentJavaScript = false
+            config.mediaTypesRequiringUserActionForPlayback = .all
+        }
         if !frameSites.isEmpty {
             let relay = FrameRelay()
             relay.owner = self
@@ -184,14 +268,15 @@ struct PageBusy: Error {}
         updateTitle()
         window?.contentView = web
         window?.makeKeyAndOrderFront(nil)
-        if let url, origin != nil { web.load(URLRequest(url:url)) }
+        if let url, origin != nil { expectedLoad = web.load(URLRequest(url:url)) }
         else { web.loadHTMLString(Self.sample,baseURL:nil) }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
-        let allowed = allows(url,main:action.targetFrame?.isMainFrame != false)
+        let allowed = webView === view && allows(url,main:action.targetFrame?.isMainFrame != false) &&
+            (!researching || (action.request.httpMethod == "GET" && action.navigationType == .other))
         if !allowed || action.targetFrame == nil { blocked = "Blocked navigation · " + (Self.site(url) ?? "unsupported address") }
         decisionHandler(allowed && action.targetFrame != nil && !action.shouldPerformDownload ? .allow : .cancel)
     }
@@ -202,12 +287,15 @@ struct PageBusy: Error {}
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         let url = response.response.url
-        let allowed = allows(url,main:response.isForMainFrame)
+        let allowed = webView === view && allows(url,main:response.isForMainFrame) &&
+            (!researching || (response.response.mimeType == "text/html" &&
+              (200..<300).contains((response.response as? HTTPURLResponse)?.statusCode ?? 0)))
         decisionHandler(allowed && response.canShowMIMEType ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === view else { return }
+        committedLoad = navigation
         document = UUID()
         surfaces = []
         invalidate()
@@ -221,6 +309,7 @@ struct PageBusy: Error {}
 
     private struct Row: Decodable {
         let id: Int, role: String, label: String, value: String
+        let href:String?, context:String?
         let checked: Bool?, options: [String]?, expand: Bool?, reveal: Bool, selectKey: String?
     }
     private var fingerprints = [Int:String]()
@@ -282,6 +371,11 @@ struct PageBusy: Error {}
     private func checkPage() async throws {
         try Task.checkCancellation()
         guard ready else { throw Problem("Web workspace closed or still loading.") }
+        if let researchURL {
+            guard view.url == researchURL, expectedLoad != nil, committedLoad === expectedLoad else {
+                throw Problem("The requested page did not load directly. Check for redirects, login or download links.")
+            }
+        }
         guard !manual, Self.site(view.url) == origin else { throw SignInRequired() }
         if selection != nil && targetFrame == nil { throw Problem("The frame changed. Choose its current version.") }
         let before = scope
@@ -321,7 +415,7 @@ struct PageBusy: Error {}
         let url = view.url
         let before = scope
         try Task.checkCancellation()
-        guard ready, !manual, let result = try await view.callAsyncJavaScript(Self.bridge,arguments:["command":"read","frameID":selected ?? ""],in:targetFrame?.frame,
+        guard ready, !manual, let result = try await view.callAsyncJavaScript(Self.bridge,arguments:["command":"read","frameID":selected ?? "","research":researching],in:targetFrame?.frame,
                 contentWorld:.defaultClient) as? [String:Any],
               before == scope, token == document, ready, !manual, url == view.url, selected == selection else { throw Problem("Web workspace changed or closed.") }
         if result["private"] as? Bool == true { throw SignInRequired() }
@@ -336,16 +430,22 @@ struct PageBusy: Error {}
             let row = try JSONDecoder().decode(Row.self,from:Data(json.utf8))
             guard !Policy.sensitive(row.label+" "+row.value), !row.label.isEmpty,
                   !(row.options ?? []).contains(where:Policy.sensitive) else { continue }
+            if researching && row.role == "link" {
+                guard let href = row.href, let next = PublicWebTask.destination(href),
+                      next != url, Self.site(next) == origin else { continue }
+            }
+            let context = row.context.flatMap { researching && row.role != "details" && !$0.isEmpty && !Policy.sensitive($0) ? $0 : nil }
             fingerprints[row.id] = json
             if identities[row.id] == nil { identities[row.id] = UUID() }
             controls.append(Control(id:row.id,role:"Web "+row.role,label:row.label,value:row.value,
                                     press:row.role == "button" || row.role == "link",replace:row.role == "field",
-                                    checked:row.checked,expand:row.expand,reveal:row.reveal,options:row.options,identity:identities[row.id]))
+                                    path:context,checked:row.checked,expand:row.expand,reveal:row.reveal,options:row.options,
+                                    identity:identities[row.id],browsing:researching))
         }
         observed = token
         page = location
         let destination = (origin ?? "Offline sample") + (targetFrame.map { " → Frame " + $0.origin } ?? "")
-        return SceneState(app:"Tandem Web",window:destination,controls:controls,
+        return SceneState(app:"Tandem Web",window:researchURL?.absoluteString ?? destination,controls:controls,
                           truncated:result["partial"] as? Bool ?? true)
     }
 
@@ -355,7 +455,7 @@ struct PageBusy: Error {}
               item.identity == identities[item.id], let expected = fingerprints[item.id],
               try Policy.check(p,item,in:review.scene) == review.risk else { throw Problem("Expired page approval.") }
         try Task.checkCancellation()
-        return ["command":p.operation.rawValue,"frameID":selection ?? "","target":item.id,"expected":expected,
+        return ["command":p.operation.rawValue,"frameID":selection ?? "","target":item.id,"expected":expected,"research":researching,
                 "locationBefore":page,"replacement":p.finalValue(for:item) ?? ""]
     }
 
@@ -397,9 +497,28 @@ struct PageBusy: Error {}
 
     func apply(_ review: Review) async throws {
         try await checkPage()
-        let args = try arguments(for:review)
+        var args = try arguments(for:review)
         let p = review.proposal, item = review.item
         let previousScope = scope
+        if researching && p.operation == .press {
+            args["command"] = "visit"
+            guard item.browsing, item.role == "Web link",
+                  let href = try await view.callAsyncJavaScript(Self.bridge,arguments:args,in:nil,contentWorld:.defaultClient) as? String,
+                  let link = PublicWebTask.destination(href), Self.site(link) == origin,
+                  previousScope == scope, ready, view.url == researchURL, link != researchURL else {
+                throw Problem("This link changed or is outside the research site.")
+            }
+            try Task.checkCancellation()
+            let next = try await PublicWebTask.resolveLink(link)
+            guard previousScope == scope, ready, view.url == researchURL, next != researchURL,
+                  try await view.callAsyncJavaScript(Self.bridge,arguments:args,in:nil,contentWorld:.defaultClient) as? String == href,
+                  previousScope == scope, ready, view.url == researchURL else { throw Problem("The page changed before navigation.") }
+            try Task.checkCancellation()
+            pendingVisit = (review.id,document,next)
+            researchURL = next
+            expectedLoad = view.load(URLRequest(url:next))
+            return
+        }
         let key = p.operation == .choose ? selectKey(item.id) : nil
         rebuiltCandidate = nil
         guard try await view.callAsyncJavaScript(Self.bridge,arguments:args,in:targetFrame?.frame,contentWorld:.defaultClient) as? Bool == true else {
@@ -435,11 +554,15 @@ struct PageBusy: Error {}
     let count = 0, partial = false;
     for(const root of roots) {
       for(const el of root.querySelectorAll('*')) {
-        if(++count>4000 || rows.length>=64) {partial=true;break}
+        if(++count>(research?10000:4000) || rows.length>=(research?240:64)) {partial=true;break}
         if(el.shadowRoot) roots.push(el.shadowRoot);
         const price=el.matches('[itemprop=price],[class*="price" i]') && !el.childElementCount &&
             /^[£€¥$₹]\s*\d+(?:[.,]\d{1,2})?$/.test(clean(el.innerText));
-        if(!price && !el.matches('button,a[href],input,textarea,select,details,h1,h2,h3,output,[role=button],[role=status],[role=heading],th,td')) continue;
+        if (research) {
+          if (el.closest('form,input,textarea,select,button,[contenteditable],[role=button]'))continue;
+          if (!price && !el.matches('a[href],details,h1,h2,h3,h4,h5,h6,p,dt,dd,blockquote,cite,figcaption,time,li,code,tr,[role=row],[role=heading],[role=status],span,small'))continue;
+          if (el.matches('li,p,span,small,code,blockquote') && (el.childElementCount || el.closest('a,summary,tr,[role=row],h1,h2,h3,h4,h5,h6')))continue;
+        } else if(!price && !el.matches('button,a[href],input,textarea,select,details,h1,h2,h3,output,[role=button],[role=status],[role=heading],th,td')) continue;
         if(el.matches(':disabled,[aria-disabled=true]') || el.closest('[inert],[hidden],[aria-hidden=true]') ||
           !el.getClientRects().length || (el.checkVisibility ? !el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) :
           (getComputedStyle(el).visibility!=='visible'||getComputedStyle(el).opacity==='0'))) continue;
@@ -481,21 +604,33 @@ struct PageBusy: Error {}
         }
         label ||= clean(node.innerText);
         if(price && role==='text'){const owner=itemName(el);if(owner){value=label;label=owner+' price'}}
-        if(!label||label.length>120||value.length>400||options?.some(s=>s.length>90))continue;
-        const top=root.elementFromPoint(x,y);
-        const reveal=!(top && (top===node||node.contains(top)) && (!root.host||document.elementFromPoint(x,y)===root.host));
+        if(research && role==='text' && label.length>360){label=label.slice(0,357)+'…';partial=true}
+        if(!label||label.length>(research?360:120)||value.length>400||options?.some(s=>s.length>90))continue;
+        // An inline link can wrap across multiple lines. The center of the
+        // union can be blank space between its line boxes.
+        const exposed=(x,y)=>{
+          const top=root.elementFromPoint(x,y);
+          return top && (top===node||node.contains(top)) && (!root.host||document.elementFromPoint(x,y)===root.host);
+        };
+        const reveal=!(exposed(x,y) || (research && role==='link' &&
+          Array.from(node.getClientRects()).some(r=>r.width>=2 && r.height>=2 && exposed(r.left+r.width/2,r.top+r.height/2))));
         if(!state.ids.has(el)) state.ids.set(el,state.next++);
         const id=state.ids.get(el);
         const selectKey=role==='select' && (el.id||el.name||el.getAttribute('aria-label')) ?
           JSON.stringify([el.id,el.name,el.getAttribute('aria-label'),el.form?.action,el.form?.id,
             itemName(el),Array.from(el.options,o=>[o.value,o.label,o.matches(':disabled')])]) : undefined;
-        const signature=JSON.stringify({id,role,label,value,options,checked,expand,reveal,selectKey,
-          context:clean(el.closest('tr,li,article,fieldset')?.innerText).slice(0,300),
+        let context=clean(el.closest('tr,li,article,fieldset')?.innerText).slice(0,300);
+        if(research){
+          if(role==='link' && !context)context=clean(el.parentElement?.innerText);
+          if(tag==='tr')context=clean(el.closest('table')?.querySelector('thead')?.innerText);
+          if(context===label || context.length>180 || role==='text' && tag!=='tr')context='';
+        }
+        const signature=JSON.stringify({id,role,label,value,options,checked,expand,reveal,selectKey,context,
           type:el.type,href:el.href,action:el.form?.action,formAction:el.formAction,values:options?Array.from(el.options,o=>o.value):undefined});
         if(signature.length>8192){partial=true;continue}
         rows.push(signature);nodes.set(id,{el,signature,node,reveal,role});
       }
-      if(partial)break;
+      if(count>10000 || rows.length>=240 || (!research && partial))break;
     }
     if(command==='read')return {rows,page:location.href,partial};
     const hit=nodes.get(target);
@@ -508,7 +643,9 @@ struct PageBusy: Error {}
     }
     if(command==='reveal' && reveal){node.scrollIntoView({block:'center',inline:'center',behavior:'instant'});return true}
     if(reveal)return false;
+    if(research && command==='visit' && role==='link')return el.href;
     if(command==='expand'&&role==='details'&&!el.open){el.open=true;return true}
+    if(research)return false;
     if(command==='choose'&&role==='select'){
       const found=Array.from(el.options).filter(o=>!o.matches(':disabled')&&o.label===replacement);
       if(found.length!==1)return false;

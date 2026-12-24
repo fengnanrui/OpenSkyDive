@@ -65,7 +65,10 @@ final class Session: ObservableObject {
     @Published private(set) var started: Date?
     @Published var webMode = false
     @Published var address = ""
-    lazy var browser = WebDesk()
+    private lazy var workspaceBrowser = WebDesk()
+    lazy var researchBrowser = WebDesk()
+    private(set) var researching = false
+    var browser: WebDesk { researching ? researchBrowser : workspaceBrowser }
     @Published private(set) var dropPair: DropPair?
     @Published private(set) var dropWindows = [DropWindow]()
     private var webRun = false
@@ -83,7 +86,8 @@ final class Session: ObservableObject {
     private(set) var directOpen: DirectOpen?
     private(set) var needsAccess = false
     private var chooseFirstApp = false
-    private var voiceTurn = false
+    enum Entry { case workspace, typed, spoken }
+    private var entry: Entry = .workspace
     private var activity: DesktopActivity?
     var foreground: Target?
     var presentCue: ((ScreenCommand, CGRect?, Target?) -> Bool)?
@@ -133,7 +137,7 @@ final class Session: ObservableObject {
     }
     /// Only a live local turn may re-use the prior continuous grant. The next
     /// observation still checks document, scope and control visibility.
-    func redirect(_ words:String, continueLocal:Bool = false) throws {
+    func redirect(_ words:String, continueLocal:Bool = false, entry:Entry = .workspace) throws {
         let update = words.trimmingCharacters(in:.whitespacesAndNewlines)
         let context = question.isEmpty ? "" : "\nPrevious model question (context only): " + String(reflecting:question)
         let revised = request + context + "\nUser update (overrides earlier instructions): " + update
@@ -144,7 +148,7 @@ final class Session: ObservableObject {
             // A correction cannot inherit an old destination or its approval.
             finish(.stopped)
             draft = update
-            start()
+            start(entry:entry)
             return
         }
         automatic = continueLocal && connection.local && authorizedWindow != nil
@@ -213,14 +217,16 @@ final class Session: ObservableObject {
         phase = .ready
     }
 
-    func start(spoken:Bool = false, since baseline:DesktopActivity? = nil) {
+    func start(entry:Entry = .workspace, since baseline:DesktopActivity? = nil) {
         let command = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phase.active, !command.isEmpty else { return }
         clearLog()
         run = UUID()
         request = command
-        voiceTurn = spoken && live
-        activity = voiceTurn ? (baseline ?? DesktopActivity()) : nil
+        // Only the compact command bar supplies an immediate user intent.
+        // Explicit workspace selection, demo and web keep their review flow.
+        self.entry = startingFromRequest && destinations.isEmpty ? entry : .workspace
+        activity = self.entry != .workspace ? (baseline ?? DesktopActivity()) : nil
         longRun = live && provider.local && extended
         minutes = longRun ? (extendedMinutes == 75 ? 75 : 60) : 5
         runtime = Runtime(extended:longRun)
@@ -231,7 +237,13 @@ final class Session: ObservableObject {
                 guard !Policy.sensitive(command) else { throw Problem("Remove sensitive information from your request.") }
                 connection = provider
                 webRun = webMode
-                if webRun {
+                if self.entry != .workspace, !workspaceBrowser.manual, let url = PublicWebTask.start(command) {
+                    try connection.validate()
+                    researching = true
+                    webRun = true
+                    try browser.open(url.absoluteString,research:true)
+                    log("globe","Public web · " + connection.display,url.absoluteString)
+                } else if webRun {
                     try provider.validate()
                     guard !browser.manual else { throw Problem("Finish private sign-in first.") }
                     guard browser.ready else { throw Problem("Open a web workspace and wait for it to load.") }
@@ -249,7 +261,7 @@ final class Session: ObservableObject {
                     }
                     // Resolve "this window" once. Later focus changes never
                     // redirect an in-flight action into a different app.
-                    let here = command.range(of:#"(?i)(这个窗口|当前窗口|这个应用|当前应用|这个页面|往[上下](?:滚动|翻)|(?:this|current) (?:window|app)|^scroll (?:up|down)\b)"#,options:.regularExpression) != nil
+                    let here = command.range(of:#"(?i)((?:这个|当前)(?:窗口|应用|网页|页面|标签页)|往[上下](?:滚动|翻)|(?:this|current) (?:window|app|page|tab)|^scroll (?:up|down)\b)"#,options:.regularExpression) != nil
                     let first = startingFromRequest && (here || screenCommand != nil) ? foreground : target
                     if startingFromRequest && here && first == nil {
                         throw Problem("Bring the window you mean to the front, then call Tandem again.")
@@ -257,12 +269,30 @@ final class Session: ObservableObject {
                     chooseFirstApp = startingFromRequest && first == nil
                     navigationRun = navigate || chooseFirstApp
                     allowedApps = chooseFirstApp ? AppChoice.suggested() : (navigate ? appChoices : [])
-                    if chooseFirstApp, let launch = DirectOpen.match(command,apps:allowedApps) {
+                    let browser = self.entry == .workspace ? nil : DirectOpen.frontBrowser(foreground,apps:allowedApps)
+                    if chooseFirstApp, let launch = DirectOpen.match(command,apps:allowedApps,browser:browser) {
+                        if launch.search?.fillOnly == true && !Access.granted {
+                            needsAccess = true
+                            log("hand.raised","需要辅助功能权限","仅填写搜索框需要读取并确认输入位置。草稿已保留。")
+                            finish(.needsInput)
+                            return
+                        }
                         directOpen = launch
                         allowedApps = [launch.app]
                         longRun = false
                         minutes = 5
                     } else {
+                        // Never send a failed browser parse to the app chooser.
+                        // Opening a browser alone would expose the unrelated last tab.
+                        if chooseFirstApp, self.entry != .workspace, !DirectOpen.followUp(command),
+                           DirectOpen.mentionsWebTask(command) {
+                            let zh = command.range(of:#"\p{Han}"#,options:.regularExpression) != nil
+                            log("magnifyingglass",zh ? "没能确定要打开的网页" : "Could not identify the destination",
+                                zh ? "请写明浏览器、网站和要做的事，例如「用 Edge 在 YouTube 搜索 测试」。" :
+                                     "Try “Open Edge and visit YouTube and search for cats”.")
+                            finish(.needsInput)
+                            return
+                        }
                         if desktop is Desktop, !Access.granted {
                             needsAccess = true
                             log("hand.raised","Window control needs Accessibility",
@@ -275,7 +305,9 @@ final class Session: ObservableObject {
                             finish(.needsInput)
                             return
                         }
-                        if screenCommand == nil { try provider.validate() }
+                        if screenCommand == nil && !(chooseFirstApp && self.entry != .workspace && DirectOpen.followUp(command)) {
+                            try provider.validate()
+                        }
                     }
                     let apps = [first].compactMap { $0 } + (navigate ? [] : destinations)
                     guard apps.count <= 4, apps.allSatisfy({ Policy.allowedApp($0.name) && $0.id > 0 && $0.id != ProcessInfo.processInfo.processIdentifier }),
@@ -408,14 +440,14 @@ final class Session: ObservableObject {
             return
         }
         if continuous {
-            guard canContinueLocally, omitted.isEmpty, !pointer, !includePixels else {
-                visionError = "Continuous mode needs a complete, local controls-only observation."
+            guard (canContinueLocally || researching), omitted.isEmpty, !pointer, !includePixels else {
+                visionError = "Continuous mode needs a local observation or an isolated public page."
                 return
             }
             automatic = true
             authorizedWindow = scene.window
             authorizedPage = webRun ? browser.scope : nil
-            log("play.circle","Continuous · local controls only",scene.app + " / " + scene.window)
+            log("play.circle",researching ? "Continuous · public pages only" : "Continuous · local controls only",scene.app + " / " + scene.window)
         }
         log("network", "Approved this observation", connection.destination)
         proceed(using: scene, visual: visualText, omitted: omitted, image:pixels, pointer:pointer)
@@ -437,12 +469,13 @@ final class Session: ObservableObject {
         guard phase == .reviewing, let review, id == review.id,
               review.risk != .consequential || confirmed else { return }
         log("checkmark.shield", "Approved", review.label)
+        if review.proposal.operation == .openApp { activity = DesktopActivity() }
         proceed(applying: review)
     }
 
     func pause() {
         guard phase.active, ![.paused, .pausing, .stopping].contains(phase) else { return }
-        voiceTurn = false
+        entry = .workspace
         activity = nil
         automatic = false
         if phase == .applying {
@@ -518,9 +551,13 @@ final class Session: ObservableObject {
         directOpen = nil
         screenCommand = nil
         chooseFirstApp = false
-        voiceTurn = false
+        entry = .workspace
         activity = nil
         webRun = false
+        if researching {
+            if end == .stopped || end == .failed || end == .blocked { researchBrowser.clear() }
+            researching = false
+        }
         automatic = false
         authorizedWindow = nil
         authorizedPage = nil
@@ -537,6 +574,13 @@ final class Session: ObservableObject {
         log("exclamationmark.triangle.fill", "Couldn’t continue", (error as? Problem)?.message ?? "Provider request failed. Check connectivity and endpoint settings.")
         if steps == 0 && draft.isEmpty { draft = request }
         finish(.failed)
+    }
+
+    private func returnToInput() {
+        let zh = request.range(of:#"\p{Han}"#,options:.regularExpression) != nil
+        log("hand.raised",zh ? "检测到新的输入，已让出控制" : "Input detected. Control returned to you.")
+        if draft.isEmpty { draft = request }
+        finish(.needsInput)
     }
 
     private func switchStage(_ approved: Review) async throws {
@@ -574,7 +618,7 @@ final class Session: ObservableObject {
             let current = try await desktop.observe(selected,run:run)
             guard current == approved.scene.withoutApps else { throw Problem("Source changed. Check it before opening another app.") }
         }
-        let destination = try await allowedApps[index].open(page:directOpen?.page)
+        let destination = try await allowedApps[index].open(page:directOpen?.page,search:directOpen?.search)
         activeTarget = destination
         route = [destination]
         if chooseFirstApp {
@@ -608,18 +652,34 @@ final class Session: ObservableObject {
         phase = approved != nil ? .applying : (shared != nil ? .planning : .observing)
         task = Task {
             do {
+                if entry != .workspace, chooseFirstApp, directOpen == nil, approved == nil,
+                   calls == 0, DirectOpen.followUp(request) {
+                    guard let foreground, let browser = DirectOpen.frontBrowser(foreground,apps:allowedApps),
+                          let native = desktop as? Desktop, let site = await native.searchSite(in:foreground),
+                          let launch = DirectOpen.match(request,apps:allowedApps,browser:browser,currentSite:site) else {
+                        try Task.checkCancellation()
+                        log("magnifyingglass","请指定搜索网站","例如「用 Edge 在 YouTube 搜索 测试」。未把关键词交给其他应用。")
+                        draft = request
+                        finish(.needsInput)
+                        return
+                    }
+                    try Task.checkCancellation()
+                    directOpen = launch
+                    allowedApps = [launch.app]
+                }
                 if let launch = directOpen, approved == nil {
                     try Task.checkCancellation()
                     let snapshot = navigationScene(nil)
                     let action = Proposal(operation:.openApp,target:1000,summary:"Open " + launch.app.name)
                     guard let item = try action.validate(in:snapshot) else { throw Problem("Check the selected app.") }
                     let decision = try runtime.review(action,item:item,scene:snapshot,live:true)
-                    if voiceTurn && launch.handsFree && activity?.changed == false {
-                        log("mic","Voice · opening " + launch.app.name,launch.page?.absoluteString ?? "")
+                    if entry != .workspace && launch.handsFree {
+                        guard activity?.receivedInput == false else { returnToInput(); return }
+                        log(entry == .spoken ? "mic" : "keyboard","Opening " + launch.app.name,launch.page?.absoluteString ?? "")
                         proceed(applying:decision)
                         return
                     }
-                    voiceTurn = false
+                    entry = .workspace
                     review = decision
                     phase = .reviewing
                     return
@@ -639,16 +699,31 @@ final class Session: ObservableObject {
                     } else if change.operation == .handoff {
                         try await switchStage(approved)
                     } else if change.operation == .openApp {
-                        if voiceTurn && directOpen?.handsFree == true && activity?.changed == true {
-                            log("hand.raised","Input detected · launch paused")
-                            voiceTurn = false
-                            review = approved
-                            phase = .reviewing
+                        if entry != .workspace && directOpen?.handsFree == true && activity?.receivedInput == true {
+                            returnToInput()
                             return
                         }
                         try await openApp(approved)
                         if let launch = directOpen {
                             steps += 1
+                            if let search = launch.search, let selected, let native = desktop as? Desktop, let activity {
+                                let zh = request.range(of:#"\p{Han}"#,options:.regularExpression) != nil
+                                log("magnifyingglass",zh ? "正在核对网页和搜索框" : "Checking the page and search box",search.site.rawValue)
+                                let verified = try await native.checkSearch(search,in:selected,activity:activity)
+                                if verified {
+                                    if search.fillOnly { steps += 1 }
+                                    let title = search.fillOnly ? (zh ? "已填入搜索框，未提交" : "Filled the search box without submitting") :
+                                        (zh ? "已核对搜索页和关键词" : "Verified the search page and query")
+                                    log("checkmark.circle",title,search.site.rawValue + " · " + search.term)
+                                    finish(.finished)
+                                } else {
+                                    log("eye",zh ? "未能核对搜索框" : "Could not verify the search box",
+                                        zh ? "已向浏览器发出打开请求。请检查页面、焦点和辅助功能权限。未重复操作。" :
+                                        "Sent the address to your browser. Check the page, focus and Accessibility. No retry was sent.")
+                                    finish(.unverified)
+                                }
+                                return
+                            }
                             if let page = launch.page {
                                 log("arrow.up.forward.app","Address handed to " + launch.app.name,
                                     page.absoluteString + "\nCheck the page in the browser. Tandem did not read it.")
@@ -693,7 +768,14 @@ final class Session: ObservableObject {
                     }
                     try Task.checkCancellation()
                     let rebuilt = webRun && browser.hasRebuiltSelection(runtime.pending,in:snapshot)
-                    if let result = runtime.reconcile(snapshot,request:request,observed:selected,rebuiltSelection:rebuilt) {
+                    let visit = researching && browser.verifiedVisit(runtime.pending)
+                    if researching && ((calls == 0 && steps == 0 && entry != .workspace &&
+                        (connection.local || connection.allowPublicWeb)) || (automatic && visit)) {
+                        automatic = true
+                        authorizedPage = browser.scope
+                        authorizedWindow = snapshot.window
+                    }
+                    if let result = runtime.reconcile(snapshot,request:request,observed:selected,rebuiltSelection:rebuilt,visited:visit) {
                         log(result.verified ? "checkmark.circle" : "eye",result.message)
                         if case .scroll = screenCommand {
                             finish(result.verified ? .finished : .unverified)
@@ -737,13 +819,24 @@ final class Session: ObservableObject {
                             finish(.finished)
                             return
                         case .scroll(let direction):
+                            if entry != .workspace && activity?.changed == true { returnToInput(); return }
                             let bars = snapshot.controls.filter { $0.scroll == true }
+                            if bars.isEmpty, let native = desktop as? Desktop, let activity,
+                               entry != .workspace, !activity.receivedInput {
+                                phase = .applying
+                                log("arrow.up.arrow.down","Scrolling in " + selected.name)
+                                let moved = try await native.scrollPage(direction,target:selected,run:run,activity:activity)
+                                steps += 1
+                                log(moved ? "checkmark.circle" : "eye",moved ? "Scroll verified by readback" : "Scroll not verified", selected.name)
+                                finish(moved ? .finished : .unverified)
+                                return
+                            }
                             guard bars.count == 1, let bar = bars.first, snapshot.incompleteTree != true else {
                                 throw Problem("I need one unambiguous scroll area.")
                             }
                             let proposal = Proposal(operation:direction,target:bar.id,summary:"Scroll one step in " + selected.name)
                             let decision = try runtime.review(proposal,item:bar,scene:snapshot,live:true)
-                            guard Policy.automatic(decision,web:false), activity?.changed != true else {
+                            guard Policy.automatic(decision,web:false), activity?.receivedInput != true else {
                                 review = decision
                                 phase = .reviewing
                                 return
@@ -771,17 +864,22 @@ final class Session: ObservableObject {
                         guard calls < maxCalls else { throw Problem("Model call limit reached.") }
                         shareID = UUID()
                         phase = .sharing
-                        // A spoken request may use the local, scoped control
+                        // A command bar request may use the local, scoped control
                         // list. Never infer permission for cloud, images,
                         // other documents or navigation outside this scope.
-                        if voiceTurn && calls == 0 && connection.local && !navigate && !webRun {
-                            voiceTurn = false
+                        if entry != .workspace && connection.local && !navigate && !webRun &&
+                            (calls == 0 || (chooseFirstApp && calls == 1 && approved?.proposal.operation == .openApp)) {
                             if activity?.changed == true {
-                                log("hand.raised","Input detected · review the target before continuing")
+                                returnToInput()
                             } else if chooseFirstApp && selected == nil {
                                 share(shareID)
-                            } else if canContinueLocally {
-                                share(shareID,continuous:true)
+                            } else {
+                                entry = .workspace
+                                // An incomplete tree is useful for local planning,
+                                // but must never enable continuous dispatch.
+                                if canContinueLocally { share(shareID,continuous:true) }
+                                else if selected != nil, !snapshot.window.isEmpty, snapshot.window != "[private window]",
+                                        snapshot.truncated, nextTarget == nil { share(shareID) }
                             }
                         }
                         return
@@ -797,7 +895,17 @@ final class Session: ObservableObject {
                     calls += 1
                     var input = runtime.input(request:request,snapshot:snapshot,plan:goalPlan,visual:visual,omitted:omitted,next:nextTarget,image:image)
                     input.allowPointer = pointer ? true : nil
-                    proposal = try await plan(input, connection)
+                    var next = try await plan(input, connection)
+                    try Task.checkCancellation()
+                    if researching {
+                        if let ids = next.evidence { runtime.remember(ids,from:input.scene) }
+                        // Expose the selected link and observe it again before following it.
+                        if next.operation == .press, next.text == nil, next.points == nil,
+                           input.scene.controls.contains(where:{ $0.id == next.target && $0.press && $0.reveal == true }) {
+                            next = Proposal(operation:.reveal,target:next.target,summary:next.summary,plan:next.plan)
+                        }
+                    }
+                    proposal = next
                 }
                 try Task.checkCancellation()
                 guard let item = try proposal.validate(in: snapshot,next:nextTarget,image:pointer ? image : nil) else {
@@ -847,12 +955,20 @@ final class Session: ObservableObject {
                     return
                 }
                 if error is SignInRequired && phase == .observing {
+                    if researching {
+                        log("lock","Sign-in or private information detected. Public research stopped.")
+                        finish(.blocked)
+                        return
+                    }
                     question = "Web access paused. Complete sign-in privately, return to the original site and review again."
                     signIn()
                     return
                 }
                 if idleAfterApply != nil {
-                    if error is CancellationError {
+                    if directOpen != nil && steps > 0 {
+                        log("eye","Opening was already sent. Check the browser before trying again.")
+                        finish(idleAfterApply == .stopped ? .stopped : .unverified)
+                    } else if error is CancellationError {
                         log("xmark", "Cancelled before dispatch")
                         settleInterruption()
                     } else {

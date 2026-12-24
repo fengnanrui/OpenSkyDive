@@ -14,13 +14,15 @@ actor SimulatedWindow: WindowDriver {
     var applied = 0
     var changed = false
     var frozen = false
+    var partial = false
+    func truncate() { partial = true }
     func mutate() { changed = true }
     func freeze() { frozen = true }
     func observe(_ target: Target, run: UUID) -> SceneState {
         SceneState(app: target.name, window: "Sample", controls: [
             Control(id: 2, role: "AXButton", label: changed ? "Other" : "Increment",
                     value: frozen ? "0" : String(applied), press: true, replace: false)
-        ], truncated: false)
+        ], truncated: partial)
     }
     func apply(_ proposal: Proposal, target: Target, run: UUID, expected: SceneState) throws {
         guard observe(target, run: run) == expected else { throw Problem("Window changed") }
@@ -90,6 +92,56 @@ struct Tests {
         open.live = true
         let request = "去 youtube 打开 ishowspeed 的主页，用 edge"
         if let edge = installed.first(where: { $0.id == "com.microsoft.edgemac" }) {
+            let fill = DirectOpen.match("打开edge浏览器，访问baidu.com。搜索框输入测试",apps:installed)
+            try check(fill?.app == edge && fill?.page?.absoluteString == "https://www.baidu.com/" &&
+                      fill?.handsFree == true, "Edge plus Baidu plus fill goes straight to the site, never the previous tab")
+            let search = DirectOpen.match("进入 Edge，进入 YouTube，搜索 测试",apps:installed)
+            try check(search?.app == edge && search?.page?.absoluteString == "https://www.youtube.com/results?search_query=%E6%B5%8B%E8%AF%95" &&
+                      search?.handsFree == true, "Edge plus YouTube search builds one explicit destination")
+            try check(fill?.search?.term == "测试" && fill?.search?.fillOnly == true &&
+                      search?.search?.fillOnly == false &&
+                      DirectOpen.match("打开Edge浏览器，进入百度，在搜索框里输入测试并回车",apps:installed)?.search?.fillOnly == false,
+                      "fill never implies submit, explicit Return requests results")
+            let literal = DirectOpen.match("打开 Edge 浏览器，然后访问 baidu.com. 在搜索框内输入测试，不要提交。",apps:installed)
+            let submitted = DirectOpen.match("用 Edge 帮我在 YouTube 的网页上搜索框输入测试，然后按下回车。",apps:installed)
+            try check(literal?.search?.fillOnly == true && literal?.search?.term == "测试" &&
+                      submitted?.search?.fillOnly == false && submitted?.search?.term == "测试",
+                      "natural browser phrases distinguish explicit submission from a fill-only instruction")
+            let unclear = Session()
+            unclear.live = true
+            unclear.draft = "打开 Edge，访问一个网站帮我搜一下"
+            unclear.start(entry:.typed)
+            try check(unclear.phase == .needsInput && unclear.review == nil && unclear.calls == 0 &&
+                      !unclear.draft.isEmpty && unclear.steps == 0, "an ambiguous browser request keeps the draft without opening or inspecting a stale tab")
+            try check(DirectOpen.match("进入 Edge，进入 YouTube",apps:installed)?.page?.host == "www.youtube.com" &&
+                      DirectOpen.match("用edge浏览器在油管搜一下「IShowSpeed」",apps:installed)?.search?.term == "IShowSpeed" &&
+                      DirectOpen.match("打开edge，进入example.org",apps:installed)?.page?.host == "example.org" &&
+                      DirectOpen.match("Open Edge and visit YouTube and search for cats",apps:installed)?.search?.term == "cats",
+                      "chained browser and website requests preserve site and query")
+            let escaped = DirectOpen.match("请用 Edge 在谷歌搜索 C++ &q=two#test",apps:installed)?.search
+            try check(escaped?.url.absoluteString == "https://www.google.com/search?q=C%2B%2B%20%26q%3Dtwo%23test" &&
+                      escaped?.matches(escaped!.url) == true && DirectOpen.pageURL(escaped!.url.absoluteString) == nil,
+                      "literal search terms cannot inject parameters, raw search URLs stay blocked")
+            let wrong = ["https://www.baidu.com.evil.org/","https://www.baidu.com/s","https://www.baidu.com/?action=send",
+                         "http://www.baidu.com/","https://user@www.baidu.com/","https://www.baidu.com:8080/"]
+            try check(wrong.allSatisfy { fill?.search?.matches(URL(string:$0)!) == false } &&
+                      search?.search?.matches(URL(string:search!.page!.absoluteString+"&search_query=other")!) == false,
+                      "wrong site, changed page and duplicate query cannot pass verification")
+            let unsafeSearch = ["不要用edge访问百度搜索测试","打开edge，访问baidu.com.evil.org，搜索框输入测试",
+                                "进入Edge，在YouTube搜索测试，然后发消息","用 Edge 在 Google 搜索密码",
+                                "用 Edge 在 YouTube 搜索测试并打开第一个视频","用edge打开百度搜索框","打开edge，访问http://baidu.com，搜索测试"]
+            try check(unsafeSearch.allSatisfy { DirectOpen.match($0,apps:installed) == nil } &&
+                      DirectOpen.match("搜索测试",apps:installed) == nil &&
+                      DirectOpen.match("搜索测试",apps:installed,browser:edge,currentSite:.youtube)?.search?.site == .youtube,
+                      "no search on negation, missing context, unsafe host, secret or compound action")
+            open.draft = "打开edge浏览器，访问baidu.com。搜索框输入测试"
+            if Access.granted {
+                open.start()
+                try await wait(open,.reviewing)
+                try check(open.calls == 0 && open.steps == 0 && open.directOpen?.search?.fillOnly == true,
+                          "workspace still previews the search and does not dispatch")
+                open.stop(rejected:true)
+            }
             open.draft = request
             open.provider.endpoint = "invalid"
             open.start()
@@ -118,6 +170,7 @@ struct Tests {
                       spoken?.handsFree == true, "spoken channel names tolerate transcription whitespace")
         }
         try check(ScreenCommand.read("往下滚动。") == .scroll(.scrollDown) &&
+                  ScreenCommand.read("请在当前页面向上滑动") == .scroll(.scrollUp) &&
                   ScreenCommand.read("别往下滚动") == nil && ScreenCommand.read("scroll down and delete") == nil,
                   "local scroll requires one explicit unnegated instruction")
         try check(ScreenCommand.read("请在当前窗口圈出 Increment") == .mark("Increment") &&
@@ -133,15 +186,76 @@ struct Tests {
             throw CheckFailure(message:"Safari missing from system choices")
         }
         let channel = DirectOpen.match("Open YouTube channel @Trial_Case in Safari",apps:installed)
+        if let edge = installed.first(where: { $0.id == "com.microsoft.edgemac" }) {
+            let request = "在 YouTube 搜索 IShowSpeed 用 Edge"
+            let chosen = DirectOpen.match(request,apps:installed,browser:safari)
+            try check(chosen?.app == edge && chosen?.search?.term == "IShowSpeed" &&
+                      DirectOpen.match(request,apps:[safari],browser:safari) == nil,
+                      "trailing browser preference overrides the last browser and never leaks into the query")
+        }
         let gated = Session()
         gated.live = true
         gated.draft = "Open https://example.org/delete in Safari"
-        gated.start(spoken:true)
+        gated.start(entry:.spoken)
         try await wait(gated,.reviewing)
         gated.switchWorkspace(live:false,web:false)
         try check(gated.live && gated.phase == .reviewing,"mode switching cannot bypass review")
         try check(gated.steps == 0 && gated.directOpen?.handsFree == false,"speech does not auto-open arbitrary site actions")
         gated.stop()
+        gated.draft = "Open https://example.org/delete in Safari"
+        gated.start(entry:.typed)
+        try await wait(gated,.reviewing)
+        try check(gated.review?.risk == .consequential && gated.steps == 0,"Return cannot dispatch an arbitrary URL path")
+        gated.stop()
+        let remote = Session(desktop:SimulatedWindow())
+        remote.live = true
+        remote.foreground = Target(id:123,name:"Test",launched:nil)
+        remote.draft = "Read this window"
+        remote.start(entry:.typed)
+        try await wait(remote,.sharing)
+        try check(remote.calls == 0 && !remote.automatic, "Return never implicitly shares a window with a remote provider")
+        remote.stop()
+        if LocalModel.available {
+            let window = SimulatedWindow(), model = ModelStub()
+            let local = Session(delay:1_000_000,desktop:window,plan:model.next)
+            local.live = true
+            local.provider.local = true
+            local.foreground = remote.foreground
+            local.draft = "Press Increment in this window"
+            local.start(entry:.typed)
+            try await wait(local,.reviewing)
+            let applied = await window.applied
+            try check(local.calls == 1 && local.automatic && local.review?.proposal.operation == .press &&
+                      applied == 0, "typed current-window request plans locally without clicking, then waits before press")
+            local.stop()
+            await window.truncate()
+            local.draft = "Press Increment in this window"
+            local.start(entry:.typed)
+            try await wait(local,.reviewing)
+            let appliedAfter = await window.applied
+            try check(local.calls == 1 && !local.automatic && appliedAfter == 0,
+                      "partial local observation permits one plan, never auto-dispatch")
+            local.stop()
+        }
+        let crowded = (0..<80).map { Control(id:$0,role:"AXButton",label:$0 == 79 ? "FindMe" : "Other",value:"",press:true,replace:false) }
+        let kept = LocalModel.fittingRows(Array(repeating:String(repeating:"值",count:40),count:80),controls:crowded,request:"Press FindMe",budget:500)
+        try check(kept == [0,1,2,79],"large planner views retain the requested control within the UTF-8 budget")
+        try check(LocalModel.asksForValue("What is the value of ResearchTitle?") &&
+                  LocalModel.asksForValue("当前窗口显示了什么？") && !LocalModel.asksForValue("Append Orchid"),
+                  "direct window questions offer no write or navigation action")
+        if CommandLine.arguments.contains("--local-model") {
+            let controls = (1...80).map { id in
+                Control(id:id,role:id == 80 ? "AXTextField" : "AXStaticText",
+                        label:id == 80 ? "ResearchTitle" : "Column \(id)",
+                        value:id == 80 ? "Orchid" : String(repeating:"tab group example ",count:7),
+                        press:false,replace:id == 80,path:String(repeating:"/AXGroup[1]",count:9))
+            }
+            let view = SceneState(app:"Test",window:"Large window",controls:controls,truncated:true)
+            let reply = try await LocalModel.next(PlannerAPI.Input(
+                request:"What is the exact visible value of ResearchTitle?",scene:view,history:[]))
+            try check(reply.summary.contains("Orchid") && reply.operation == .completed && reply.target == nil,
+                      "real Apple model reads item 80 in a partial view without proposing edits")
+        }
         try check(channel?.app == safari && channel?.inferredHandle == false &&
                   channel?.page?.absoluteString == "https://www.youtube.com/@Trial_Case","explicit channel and browser with original case")
         try check(DirectOpen.match("请帮我打开计算器",apps:installed)?.app.id == "com.apple.calculator" &&
@@ -279,6 +393,65 @@ struct Tests {
         try check(rejects { _ = try PlannerAPI.decode(Data(response.replacingOccurrences(of: "press", with: "shell").utf8)) },
                   "unknown operation blocked")
         try check(rejects { _ = try PlannerAPI.decode(Data("bad".utf8)) }, "malformed provider reply blocked")
+        let responsesProvider = Provider(endpoint:Provider.responsesEndpoint,model:Provider.responsesModel,key:"synthetic-test")
+        let native = try PlannerAPI.request(for:input,provider:responsesProvider)
+        let packetJSON = try JSONSerialization.jsonObject(with:native.httpBody!) as! [String:Any]
+        try check(!responsesProvider.allowPublicWeb && packetJSON["store"] as? Bool == false &&
+                  packetJSON["input"] != nil && packetJSON["messages"] == nil &&
+                  !String(decoding:native.httpBody!,as:UTF8.self).contains("synthetic-test"),
+                  "Responses request uses the header only and sharing defaults off")
+        let encoded = #"{"status":"completed","output":[{"type":"reasoning"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"operation\":\"press\",\"target\":1,\"evidence\":[4],\"summary\":\"Next\"}"}]}]}"#
+        let decision = try PlannerAPI.decode(Data(encoded.utf8),responses:true)
+        try check(decision.operation == .press && decision.evidence == [4],"Responses output and references decoded")
+        for (original,bad) in [("completed","incomplete"),("reasoning","tool_call"),("reasoning","message"),("output_text","refusal")] {
+            try check(rejects { _ = try PlannerAPI.decode(Data(encoded.replacingOccurrences(of:original,with:bad).utf8),responses:true) },
+                      "no dispatch on Responses \(bad)")
+        }
+        let site = "https://example.org/library/"
+        try check(PublicWebTask.start("在 \(site) 比较两篇文章")?.absoluteString == site &&
+                  PublicWebTask.start("https://example.org read the first story")?.absoluteString == "https://example.org/" &&
+                  PublicWebTask.start("Open \(site) and find a diagram")?.absoluteString == site,
+                  "a new address and unfamiliar request can start scoped research")
+        try check(["Don't visit \(site) or read it","Use Edge to open \(site) and find the title",
+                   site, "Open \(site) then go to https://other.org/", "请不要打开 \(site) 读取内容",site+" 请勿访问"].allSatisfy {
+            PublicWebTask.start($0) == nil
+        },"research does not override a browser, a negation or multiple destinations")
+        try check(["https://app.local/","https://127.0.0.1/","https://site.com:8080/","https://user@example.org/",
+                   site+"?foo=bar",site+"checkout/",site+"log-out",site+"logout",site+"reset",site+"download.zip",
+                   site+"%2faccount",site+"../read",site+"admin/edit"].allSatisfy { PublicWebTask.destination($0) == nil },
+                  "reject private, ambiguous, transactional and download addresses")
+        let link = Control(id:1,role:"Web link",label:"Index",value:"/library/",press:true,replace:false,browsing:true)
+        let facts = SceneState(app:"Tandem Web",window:site,controls:[link],truncated:false)
+        let remoteCopy = try JSONDecoder().decode(Control.self,from:JSONEncoder().encode(link))
+        var research = Runtime()
+        let follow = try research.review(decision,item:link,scene:facts,live:true)
+        let ordinary = try research.review(decision,item:remoteCopy,scene:facts,live:true)
+        try check(!remoteCopy.browsing && Policy.automatic(follow,web:true) && !Policy.automatic(ordinary,web:true),
+                  "only native research links qualify for automatic navigation")
+        research.remember([1,1,999],from:facts)
+        let carried = research.input(request:"Compare",snapshot:facts,plan:nil,visual:nil,omitted:[])
+        try check(carried.savedEvidence?.count == 1 && carried.savedEvidence?.first?.contains("Index") == true,
+                  "only literal existing public rows are retained once")
+        research.record(follow)
+        try check(research.reconcile(facts,request:"Compare")?.verified == false,"link requires a matching navigation receipt")
+        let article = URL(string:site+"author")!
+        try check(PublicWebTask.canonical(article,location:"http://example.org/library/author/")?.absoluteString ==
+                  site+"author/" && ["/library/other/","https://other.org/library/author/","/library/author/?x=1"].allSatisfy {
+                    PublicWebTask.canonical(article,location:$0) == nil
+                  },"canonical URLs may only add a trailing slash and always keep HTTPS")
+        try check(PublicWebTask.destination(site+"research-update/") != nil &&
+                  PublicWebTask.destination(site+"update/100") == nil,"article titles distinguished from update routes")
+        try check(rejects { try Provider(endpoint:Provider.responsesEndpoint,model:"example").validate() },
+                  "missing Responses key detected before networking")
+        let configFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:configFile) }
+        let fakeKey = "sk-" + String(repeating:"x",count:19)
+        try "OPENAI_API_KEY=\"\(fakeKey)\"\nOPENAI_MODEL=gpt-test\nOPENAI_BASE_URL=https://other.org".write(to:configFile,atomically:true,encoding:.utf8)
+        let imported = try Provider.openAIConfiguration(from:configFile)
+        try check(imported.endpoint == Provider.responsesEndpoint && imported.model == "gpt-test" &&
+                  imported.key == fakeKey && !imported.allowPublicWeb,"explicit import cannot set a custom host or auto-sharing")
+        try "OPENAI_API_KEY=$(echo abc)\nOPENAI_MODEL=gpt-test".write(to:configFile,atomically:true,encoding:.utf8)
+        try check(rejects { _ = try Provider.openAIConfiguration(from:configFile) },"configuration never expands shell syntax")
 
         let window = SimulatedWindow(), model = ModelStub()
         let s = live(window, model)

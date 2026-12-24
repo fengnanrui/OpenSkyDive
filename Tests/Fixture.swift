@@ -57,6 +57,10 @@ handler.onIncrement = {
     newField.nextKeyView = other
     box.replaceSubview(field,with:newField)
 }
-w.makeKeyAndOrderFront(nil)
+if CommandLine.arguments.contains("--background") {
+    w.orderBack(nil)
+} else {
+    w.makeKeyAndOrderFront(nil)
+}
 w.makeFirstResponder(field)
 app.run()
