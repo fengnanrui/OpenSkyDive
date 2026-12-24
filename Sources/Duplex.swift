@@ -131,6 +131,8 @@ struct VoiceInput {
     private var queued = 0
     private var synthesized = false
     private var spokenCue = ""
+    private var previousCue = ""
+    private var previousUntil = ContinuousClock.now
     private var echoUntil = ContinuousClock.now
     // Hardware voice processing can still leak the assistant's own words.
     // Only suppress a literal fragment of our current or just-finished cue.
@@ -138,7 +140,7 @@ struct VoiceInput {
     static func isEcho(_ words:String, of cue:String) -> Bool {
         let phrase=Conversation.normalized(words)
         guard !phrase.isEmpty, !Conversation.isStop(words),
-              !["pause","please pause","wait","暂停","请暂停","等一下","等等"].contains(phrase) else { return false }
+              !Conversation.isPause(words) else { return false }
         let reference=Conversation.normalized(cue)
         if phrase.contains(where: { $0.asciiValue == nil }) { return reference.contains(phrase) }
         return (" "+reference+" ").contains(" "+phrase+" ")
@@ -293,6 +295,8 @@ struct VoiceInput {
                         self.recognized=true
                         if (self.speaking || ContinuousClock.now < self.echoUntil),
                            Self.isEcho(words,of:self.spokenCue) { continue }
+                        if ContinuousClock.now < self.previousUntil,
+                           Self.isEcho(words,of:self.previousCue) { continue }
                         if self.speaking { self.interrupted += 1; self.silence() }
                         self.onWords(words,part.isFinal)
                     }
@@ -323,6 +327,9 @@ struct VoiceInput {
     func speak(_ text:String) {
         guard running, !inputOnly, !text.isEmpty, !Policy.sensitive(text) else { return }
         silence()
+        // Queuing a fresh cue must not turn the tail of the old one into a command.
+        previousCue=spokenCue
+        previousUntil=echoUntil
         speaking = true
         spokenCue=String(text.prefix(300))
         let id = outputID

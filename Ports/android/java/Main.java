@@ -21,6 +21,7 @@ public final class Main extends Activity {
     private TextView state,result;
     private Button mic,practice,live,pause,stop,preview;
     private Runner runner;
+    private Reading reader;
     private boolean held;
     private CheckBox extended,vision,talk;
     private String restoredAddress;
@@ -92,6 +93,18 @@ public final class Main extends Activity {
             if(held){runner.pause();state.setText("已暂停");}else runner.start();
         }});
         stop.setOnClickListener(v->{cancel();state.setText("已停止");});
+        Button read=button(this,"跨页阅读",false);add(column,read,12);
+        read.setOnClickListener(v->{
+            cancel();
+            try{
+                Plan.Config cfg=new Plan.Config(goal.getText().toString(),endpoint.getText().toString(),
+                    key.getText().toString(),model.getText().toString(),false);
+                if(!cfg.cloud()){state.setText("请先配置阅读模型。");options.setVisibility(View.VISIBLE);return;}
+                cfg.talk=talk.isChecked() && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
+                if(reader!=null)reader.close();
+                reader=new Reading(this,cfg);reader.show();
+            }catch(Exception e){state.setText("请先填写任务并检查模型配置。");}
+        });
         Button setup=button(this,"模型与权限",false);add(column,setup,26);
         options=column();add(column,options,8);options.setVisibility(View.GONE);
         setup.setOnClickListener(v->options.setVisibility(options.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
@@ -127,7 +140,7 @@ public final class Main extends Activity {
         extended=option("长任务 · 最多 100 步，最长一小时");
         vision=option("窗口读图与手势 · 每张图像发送前预览");
         vision.setEnabled(Build.VERSION.SDK_INT>=34);
-        talk=option("对讲 · 边执行边听暂停、继续和停止");
+        talk=option("对讲 · 暂停、继续、停止或说「改成…」");
         talk.setEnabled(SpeechRecognizer.isOnDeviceRecognitionAvailable(this));
         talk.setOnCheckedChangeListener((v,enabled)->{
             if(enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
@@ -245,5 +258,5 @@ public final class Main extends Activity {
         if(code==7 && results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) listen();
         else state.setText("麦克风未授权，仍可打字。");
     }
-    @Override protected void onStop(){super.onStop();if(runner!=null)state.setText("离开练习，已停止。");cancel();}
+    @Override protected void onStop(){super.onStop();if(reader!=null){reader.close();reader=null;}if(runner!=null)state.setText("离开练习，已停止。");cancel();}
 }

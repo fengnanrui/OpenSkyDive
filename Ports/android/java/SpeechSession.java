@@ -16,7 +16,16 @@ final class SpeechSession implements RecognitionListener {
     private TextToSpeech output;
     private int retries;
     private boolean ready;
-    private boolean interrupted;
+    private final VoiceTurn turn=new VoiceTurn();
+    private long cueID;
+    private void complete(String id){
+        ui.post(()->{if(id.equals(Long.toString(cueID)))turn.ended(SystemClock.elapsedRealtime());});
+    }
+    private void quiet(){
+        cueID++;
+        turn.ended(SystemClock.elapsedRealtime());
+        if(output!=null)output.stop();
+    }
     SpeechSession(Context c,Consumer<String> commands,Consumer<String> status){
         context=c;listener=commands;this.status=status;
     }
@@ -24,6 +33,12 @@ final class SpeechSession implements RecognitionListener {
         try{
             output=new TextToSpeech(context,code->{
                 if(output==null || code!=TextToSpeech.SUCCESS)return;
+                output.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener(){
+                    public void onStart(String id){}
+                    public void onDone(String id){complete(id);}
+                    public void onError(String id){complete(id);}
+                    public void onStop(String id,boolean interrupted){complete(id);}
+                });
                 ready=output.getVoice()!=null && !output.getVoice().isNetworkConnectionRequired();
             });
             mic=SpeechRecognizer.createOnDeviceSpeechRecognizer(context);mic.setRecognitionListener(this);
@@ -36,33 +51,26 @@ final class SpeechSession implements RecognitionListener {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
-        interrupted=false;
+        turn.begin();
         try{mic.startListening(intent);}catch(RuntimeException e){unavailable();}
     }
     private void unavailable(){close();status.accept("本机对讲不可用，请用浮条控制。");}
     void say(String words){
-        if(output!=null && ready)output.speak(words.substring(0,Math.min(150,words.length())),TextToSpeech.QUEUE_FLUSH,null,"status");
+        if(output==null || !ready || words.isEmpty() || Plan.sensitive(words))return;
+        String text=words.substring(0,Math.min(150,words.length()));
+        turn.speak(text,SystemClock.elapsedRealtime());
+        if(output.speak(text,TextToSpeech.QUEUE_FLUSH,null,Long.toString(++cueID))==TextToSpeech.ERROR)
+            turn.ended(SystemClock.elapsedRealtime());
     }
-    static String command(String text,boolean complete){
-        String phrase=text.toLowerCase(Locale.ROOT).trim().replaceAll("[。.!！,，?？]+$","")
-            .replaceFirst("^(请|麻烦|please\\s+)\\s*","").replaceAll("\\s+"," ");
-        if(phrase.matches("stop|stop now|cancel|停止|停一下|别动|取消|结束任务"))return "stop";
-        if(phrase.matches("pause|wait|暂停|等一下|等等"))return "pause";
-        if(complete && phrase.matches("resume|continue|继续|继续执行"))return "resume";
-        return "";
-    }
+    static String command(String text,boolean complete){return VoiceTurn.command(text,complete);}
     private void accept(Bundle b,boolean complete){
         if(mic==null || b==null)return;
         ArrayList<String> candidates=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        if(candidates!=null && !candidates.isEmpty()){
-            String signal=command(candidates.get(0),complete);
-            if(signal.isEmpty() || (interrupted && !signal.equals("stop")))return;
-            // A partial pause consumes the turn. A later transcription revision
-            // cannot unexpectedly resume or grant an approval.
-            interrupted=true;
-            if(output!=null)output.stop();
-            listener.accept(signal);
-        }
+        if(candidates==null || candidates.isEmpty() || candidates.get(0)==null)return;
+        String signal=turn.hear(candidates.get(0),complete,SystemClock.elapsedRealtime());
+        if(signal.isEmpty())return;
+        quiet();
+        listener.accept(signal);
     }
     public void onResults(Bundle b){
         if(mic==null)return;
@@ -84,7 +92,9 @@ final class SpeechSession implements RecognitionListener {
         if(output!=null){output.stop();output.shutdown();output=null;}
     }
     public void onReadyForSpeech(Bundle b){} public void onBeginningOfSpeech(){}
-    public void onEndOfSpeech(){} public void onBufferReceived(byte[] b){}
+    public void onEndOfSpeech(){} public void onBufferReceived(byte[] b){
+        if(mic!=null && turn.interruptPlayback(b))quiet();
+    }
     public void onRmsChanged(float f){} public void onEvent(int n,Bundle b){}
     public void onPartialResults(Bundle b){accept(b,false);}
 }

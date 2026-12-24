@@ -31,6 +31,8 @@ namespace OpenSkyDive {
         readonly Button run=Btn("执行"),pause=Btn("暂停"),stop=Btn("停止"),mic=Btn("语音"),approve=Btn("允许这一步");
         readonly Button refresh=Btn("刷新"),config=Btn("模型设置"),launch=Btn("打开应用");
         readonly CheckBox extended=new CheckBox {Text="长任务 · 100 步",AutoSize=true};
+        Reading reading;
+        readonly CheckBox documents=new CheckBox {Text="跨页阅读",AutoSize=true};
         readonly CheckBox vision=new CheckBox {Text="窗口图像",AutoSize=true};
         readonly CheckBox talk=new CheckBox {Text="连续对讲",AutoSize=true};
         readonly Button picture=Btn("看图"),save=Btn("加密保存"),forget=Btn("清除");
@@ -44,6 +46,18 @@ namespace OpenSkyDive {
         int[] pendingPath;
         DateTime deadline;
         string previouslySpoken="";
+        DateTime echoUntil;
+        Prompt currentPrompt;
+        internal static bool Echo(string text,string spoken) {
+            return !String.IsNullOrWhiteSpace(text) && !String.IsNullOrEmpty(spoken) &&
+                spoken.IndexOf(text,StringComparison.OrdinalIgnoreCase)>=0;
+        }
+        void Quiet() {
+            if(speaker==null || currentPrompt==null)return;
+            currentPrompt=null;
+            echoUntil=DateTime.UtcNow.AddMilliseconds(650);
+            speaker.SpeakAsyncCancelAll();
+        }
         bool restoring;
         Target previous;
         string pausedGoal;
@@ -74,6 +88,9 @@ namespace OpenSkyDive {
             var hint=new Label{Text="云端接收任务、所选窗口的控件名称及历史。窗口图像会在发送前预览。仅在本机保存密钥，修改地址后需重新输入。"};
             hint.SetBounds(0,115,518,60);options.Controls.Add(hint);
             extended.SetBounds(0,181,146,28);vision.SetBounds(157,181,110,28);talk.SetBounds(275,181,112,28);
+            documents.SetBounds(391,181,119,28);
+            options.Controls.Add(documents);
+            documents.CheckedChanged+=(s,e)=>{if(documents.Checked)vision.Checked=false;vision.Enabled=!documents.Checked;Mode();};
             save.SetBounds(0,220,108,32);forget.SetBounds(119,220,86,32);
             options.Controls.AddRange(new Control[]{extended,vision,talk,save,forget});
             save.Click+=(s,e)=>{
@@ -127,6 +144,12 @@ namespace OpenSkyDive {
         void Mode() {
             bool cloud=targets.SelectedIndex>0 && key.TextLength>0;
             run.Text=cloud?"共享所选窗口控件并执行":"本机执行";
+            if(documents.Checked){
+                run.Text="共享文档并阅读";
+                try{status.Text="仅限已打开的 HTTPS 文档。分享标题、路径、正文摘录与笔记至 "+Planner.Endpoint(endpoint.Text.Trim()).Authority+"。自动打开同站文档链接，最多 48 页。";}
+                catch{status.Text="请检查模型地址。";}
+                return;
+            }
             if(cloud) {
                 try { status.Text="本次将任务、所选控件名称和步骤记录发往 "+Planner.Endpoint(endpoint.Text.Trim()).Authority+"。请确认收件方，避开私人窗口。"; }
                 catch {status.Text="请在模型设置里检查 HTTPS 地址。";}
@@ -150,7 +173,7 @@ namespace OpenSkyDive {
         void EndVoice() {
             grammar=null;
             if(speaker!=null){speaker.SpeakAsyncCancelAll();speaker.Dispose();speaker=null;}
-            previouslySpoken="";
+            previouslySpoken="";currentPrompt=null;echoUntil=DateTime.MinValue;
             var old=voice; voice=null;
             if(old!=null) {
                 try {old.RecognizeAsyncCancel();}catch(InvalidOperationException) {}
@@ -161,14 +184,16 @@ namespace OpenSkyDive {
             if(voice==null || speaker==null)return;
             try {
                 previouslySpoken=text.Length>180?text.Substring(0,180):text;
-                speaker.SpeakAsyncCancelAll();speaker.SpeakAsync(previouslySpoken);
+                Quiet();
+                currentPrompt=new Prompt(previouslySpoken);
+                speaker.SpeakAsync(currentPrompt);
             }catch(InvalidOperationException){}
         }
         internal static string Transport(string words,bool final) {
             var p=System.Text.RegularExpressions.Regex.Replace(
                 words.Trim().TrimEnd('。','!','.','！',',','，','?','？').ToLowerInvariant(),@"^(请|麻烦|please\s+)\s*","");
             if(new[]{"stop","stop now","cancel","停止","停一下","别动","取消","结束任务"}.Contains(p))return "stop";
-            if(new[]{"pause","wait","暂停","等一下","等等"}.Contains(p))return "pause";
+            if(new[]{"pause","wait","暂停","等一下","等等","先暂停","稍等一下","hold on"}.Contains(p))return "pause";
             if(final && new[]{"resume","continue","继续","继续执行"}.Contains(p))return "resume";
             return "";
         }
@@ -188,8 +213,8 @@ namespace OpenSkyDive {
                 if(lang!="zh" && lang!="en")return;
                 var words=new GrammarBuilder{Culture=culture};
                 words.Append(lang=="zh"
-                    ? new Choices("暂停","继续","停止","继续执行","请暂停","请停止","停一下","取消","等一下","等等","结束任务","别动","确认")
-                    : new Choices("pause","continue","resume","stop","please pause","please stop","stop now","cancel","wait","approve"));
+                    ? new Choices("暂停","继续","停止","继续执行","请暂停","请停止","停一下","取消","等一下","等等","结束任务","别动","先暂停","稍等一下","确认")
+                    : new Choices("pause","continue","resume","stop","please pause","please stop","stop now","cancel","wait","hold on","approve"));
                 controls=new Grammar(words){Priority=100,Enabled=false};
                 var edit=new GrammarBuilder{Culture=culture};
                 edit.Append(lang=="zh"?"改成":"change to");
@@ -217,17 +242,26 @@ namespace OpenSkyDive {
             string phrase=words.Trim().TrimEnd('。','!','.');
             string command=Transport(words,final);
             if(command=="stop"){Cancel(false);return;}
-            if(!final && command!="pause")return;
             if(interrupted){if(final)interrupted=false;return;}
-            if(phrase=="" || phrase=="确认" || phrase.Equals("approve",StringComparison.OrdinalIgnoreCase) ||
-                (speaker!=null && speaker.State==SynthesizerState.Speaking &&
-                previouslySpoken.IndexOf(phrase,StringComparison.OrdinalIgnoreCase)>=0))return;
-            if(speaker!=null)speaker.SpeakAsyncCancelAll();
-            if(command=="pause"){interrupted=!final; if(session!=null)Cancel(true);return;}
+            if(command=="pause"){
+                Quiet();interrupted=!final;
+                if(session!=null)Cancel(true);
+                return;
+            }
+            if(phrase=="" || phrase=="确认" || phrase.Equals("approve",StringComparison.OrdinalIgnoreCase))return;
+            if((currentPrompt!=null || DateTime.UtcNow<echoUntil) && Echo(phrase,previouslySpoken))return;
+            bool correcting=phrase.StartsWith("改成") || phrase.StartsWith("change to",StringComparison.OrdinalIgnoreCase);
+            if(!final) {
+                if(correcting || (session==null && !suspended))Quiet();
+                if(correcting && session!=null && !suspended)Cancel(true);
+                return;
+            }
+            Quiet();
             if(command=="resume"){
                 if(suspended && session==null)Start();return;
             }
             if(session!=null || suspended) {
+                if(!correcting)return;
                 phrase=System.Text.RegularExpressions.Regex.Replace(phrase,@"^(改成|change to\s+)\s*","",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 if(phrase=="")return;
@@ -248,6 +282,14 @@ namespace OpenSkyDive {
                 if(talk.Checked){
                     interrupted=false;
                     speaker=new SpeechSynthesizer();
+                    speaker.SpeakCompleted+=(s,e)=>{
+                        if(IsDisposed || voice!=recognizer)return;
+                        BeginInvoke((Action)(()=>{
+                            if(voice!=recognizer || e.Prompt!=currentPrompt)return;
+                            currentPrompt=null;
+                            echoUntil=DateTime.UtcNow.AddMilliseconds(650);
+                        }));
+                    };
                     recognizer.SpeechHypothesized+=(s,e)=>{
                         if(e.Result==null || voice!=recognizer || IsDisposed)return;
                         string words=e.Result.Text;
@@ -295,7 +337,7 @@ namespace OpenSkyDive {
             if(decision!=null)decision.TrySetCanceled();
             if(!hold || !talk.Checked)EndVoice();
             if(hold)pausedGoal=goal.Text;
-            if(!hold && session==null){receipts.Clear();sent.Clear();dispatches.Clear();}
+            if(!hold && session==null){reading=null;receipts.Clear();sent.Clear();dispatches.Clear();}
             Busy(hold);
             if(hold && session!=null)pause.Enabled=false;
             status.Text=hold?"已暂停 · 继续将重新读取窗口。切换目标可沿用最近三步，已提交的操作无法撤回。":"已停止 · 已提交的操作无法撤回。";
@@ -311,6 +353,7 @@ namespace OpenSkyDive {
             var pending=new TaskCompletionSource<bool>();
             decision=pending;
             approve.Visible=true;
+            Say("请核对这一步。");
             try {
                 using(token.Register(()=>pending.TrySetCanceled()))await pending.Task;
                 token.ThrowIfCancellationRequested();
@@ -324,6 +367,7 @@ namespace OpenSkyDive {
             if(session!=null) return;
             bool resume=suspended && pausedGoal==goal.Text && (targets.SelectedIndex==0?previous==null:previous==targets.SelectedItem);
             bool handoff=suspended && !resume && pausedGoal==goal.Text && previous!=null && targets.SelectedIndex>0;
+            if(documents.Checked && suspended && !resume){status.Text="请停止后重新选择阅读范围。";return;}
             if(handoff) {
                 var transfer=RecentResults(receipts);
                 if(MessageBox.Show(this,"在所选窗口继续任务？"+Environment.NewLine+targets.SelectedItem+
@@ -347,6 +391,20 @@ namespace OpenSkyDive {
                 var cloud=!demo && key.TextLength>0;
                 var url=cloud? Planner.Endpoint(endpoint.Text.Trim()):null;
                 if(cloud && String.IsNullOrWhiteSpace(model.Text)) throw new InvalidDataException();
+                if(documents.Checked){
+                    if(!cloud || previous==null || !previous.browser){status.Text="请先设置模型，选择已打开的浏览器文档。";return;}
+                    if(!resume)reading=new Reading();
+                    source.CancelAfter(TimeSpan.FromSeconds(Math.Max(1,(deadline-DateTime.UtcNow).TotalSeconds)));
+                    status.Text="正在检查文档…";
+                    var report=await reading.Run(previous,url,key.Text,model.Text,task,v=>{
+                        status.Text=v;
+                        if(v.StartsWith("阅读中"))Say(v.Split('·')[0]+v.Split('·')[1]+" 页");
+                    },token);
+                    token.ThrowIfCancellationRequested();
+                    status.Text=report;
+                    Say(report);
+                    return;
+                }
                 Target target;
                 if(demo) {
                     if(practice==null || practice.IsDisposed) {practice=new Practice();practice.Show(this);}
@@ -396,6 +454,7 @@ namespace OpenSkyDive {
                     }
                     token.ThrowIfCancellationRequested();
                     status.Text="正在执行 · "+action;
+                    if(calls==1 || calls%5==0)Say("正在执行第 "+calls+" 步。");
                     await Task.Delay(260,token);
                     sent.Add(action);
                     dispatches.Add(nodes);
@@ -448,7 +507,7 @@ namespace OpenSkyDive {
               catch(Exception e) { if(!token.IsCancellationRequested)status.Text="已停止 · "+e.GetType().Name+" · 检查窗口是否变化、控件名、模型和网络。"; }
             finally {
                 decision=null;session=null;source.Dispose();
-                if(!suspended){receipts.Clear();sent.Clear();dispatches.Clear();}
+                if(!suspended){reading=null;receipts.Clear();sent.Clear();dispatches.Clear();}
                 if(!IsDisposed)Busy(suspended);
             }
         }

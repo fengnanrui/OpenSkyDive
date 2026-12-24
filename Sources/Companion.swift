@@ -53,6 +53,7 @@ final class Companion {
             NotificationCenter.default.post(name:.openskydiveFocusReply,object:nil)
         }
         if id == 2 {
+            NotificationCenter.default.post(name:Notification.Name("OpenSkyDiveStopReader"),object:nil)
             ScreenInk.shared.finish()
             quick = false
             NotificationCenter.default.post(name:.openskydiveStopVoice,object:nil)
@@ -334,12 +335,19 @@ private final class ReplyPanel: NSPanel {
             ((2...3).contains(words.count) && Set(words).count == 1 && stops.contains(words[0]))
     }
 
+    private var pauseHeard=false
+    static func isPause(_ text:String) -> Bool {
+        let words=normalized(text)
+        return ["pause","wait","please pause","hold on","pause for a moment","暂停","请暂停","等等","等一下","先暂停","稍等一下"].contains(words)
+    }
+
     private func heard(_ text:String, final:Bool, session:Session) {
         if session.browser.manual || !session.supportsLiveTalk || !session.live { close(); return }
         // A stop may interrupt immediately. No positive action ever runs from
         // an interim transcript, even when the recognizer pauses mid-sentence.
         if Self.isStop(text) { ScreenInk.shared.finish(); session.stop(); close(); return }
         if !hearing {
+            pauseHeard=false
             settling?.cancel()
             interruptedApply = [.applying,.pausing].contains(session.phase) ? session.taskID : nil
             reuseGrant = session.automatic && session.phase != .applying
@@ -350,6 +358,7 @@ private final class ReplyPanel: NSPanel {
             if session.phase.active { session.pause() }
             heardRevision = session.revision
         }
+        if Self.isPause(text) { pauseHeard=true }
         reply = collected + text
         lastWasFinal = final
         if final { collected = reply + " " }
@@ -375,7 +384,7 @@ private final class ReplyPanel: NSPanel {
             return
         }
         if Self.isStop(words) { ScreenInk.shared.finish(); session.stop(); close(); return }
-        if ["pause","wait","please pause","暂停","请暂停","等等","等一下"].contains(command) { progress(session); return }
+        if pauseHeard || Self.isPause(words) { progress(session); return }
         if ["yes","ok","approve","确认","同意","好","确定","执行"].contains(command) {
             issue = "Voice cannot approve a pending action."
             return

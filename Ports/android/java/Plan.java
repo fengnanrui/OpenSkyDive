@@ -35,7 +35,7 @@ final class Plan {
         String op,text="",summary;
         int[] path;
         Screen.Item item;
-        boolean review(){return "gesture".equals(op) || ("press".equals(op) && !item.navigation) || "replace".equals(op);}
+        boolean review(){return "gesture".equals(op) || ("press".equals(op) && !item.navigation && !item.timerDigit) || "replace".equals(op);}
         String describe(){
             if(path!=null)return (path.length==2?"点击":"拖动")+" · "+Arrays.toString(path);
             return op+"  “"+item.name+"”"+("replace".equals(op)?" → “"+text+"”":"");
@@ -125,6 +125,9 @@ final class Plan {
             .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url","data:image/jpeg;base64,"+image)));
         String prompt=read(context.getAssets().open("instructions.txt"));
         if(image!=null && !c.vision)prompt+="\nRead-only image. Return done with visible evidence or blocked. No actions are permitted.";
+        return messages(c,prompt,content);
+    }
+    static String messages(Config c,String prompt,Object content)throws Exception{
         JSONObject request=new JSONObject().put("model",c.model).put("messages",new JSONArray()
             .put(new JSONObject().put("role","system").put("content",prompt))
             .put(new JSONObject().put("role","user").put("content",content)));

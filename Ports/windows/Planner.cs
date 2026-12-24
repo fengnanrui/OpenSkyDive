@@ -82,9 +82,7 @@ namespace OpenSkyDive {
             return page==null?"":page.name;
         }
         internal static string Payload(string model,string task,List<Node> nodes,List<string> receipts,string jpeg=null,Uri destination=null) {
-            string prompt;
-            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("instructions"))
-            using(var reader=new StreamReader(stream)) prompt=reader.ReadToEnd();
+            string prompt=Resource("instructions");
             if(PageTitle(nodes)!="")prompt+="\nOnly the current viewport is listed. When looking for an item within a section, "+
                 "scroll the document to inspect more of the list before opening a differently named section. "+
                 "Check page transitions in history. Avoid returning to the page you just left unless the task requires it.";
@@ -97,6 +95,14 @@ namespace OpenSkyDive {
             object body=observed;
             if(jpeg!=null)body=new object[]{new {type="text",text=observed},
                 new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+jpeg}}};
+            return Messages(model,prompt,body,destination);
+        }
+        internal static string Resource(string name){
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+            using(var reader=new StreamReader(stream))return reader.ReadToEnd();
+        }
+        internal static string Messages(string model,string prompt,object body,Uri destination) {
+            var json=Json();
             var request=new Dictionary<string,object>{
                 {"model",model},{"messages",new object[]{
                     new{role="system",content=prompt}, new{role="user",content=body}}}};
@@ -110,12 +116,19 @@ namespace OpenSkyDive {
             return uri;
         }
         internal static Step Response(string body,List<Node> nodes,bool visual=false) {
+            return Decode(Content(body),nodes,visual);
+        }
+        static string Content(string body) {
             var obj=(Dictionary<string,object>)Json().DeserializeObject(body);
             var choice=(Dictionary<string,object>)((object[])obj["choices"]).Single();
             if(choice.ContainsKey("finish_reason") && !Object.Equals(choice["finish_reason"],"stop"))throw new InvalidDataException();
-            return Decode((string)((Dictionary<string,object>)choice["message"])["content"],nodes,visual);
+            return (string)((Dictionary<string,object>)choice["message"])["content"];
         }
         internal static async Task<Step> Next(Uri endpoint,string key,string model,string task,List<Node> nodes,List<string> receipts,CancellationToken token,string jpeg=null) {
+            var result=await Ask(endpoint,key,Payload(model,task,nodes,receipts,jpeg,endpoint),token);
+            return Decode(result,nodes,jpeg!=null);
+        }
+        internal static async Task<string> Ask(Uri endpoint,string key,string body,CancellationToken token) {
             // The standalone framework compiler still targets a legacy CLR
             // compatibility profile. Opt into TLS 1.2 for this process only.
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
@@ -124,7 +137,7 @@ namespace OpenSkyDive {
             req.ServicePoint.Expect100Continue=false;
             req.Method="POST"; req.ContentType="application/json";
             req.Headers[HttpRequestHeader.Authorization]="Bearer "+key;
-            byte[] data=Encoding.UTF8.GetBytes(Payload(model,task,nodes,receipts,jpeg,endpoint));
+            byte[] data=Encoding.UTF8.GetBytes(body);
             req.ContentLength=data.Length;
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
                 timeout.CancelAfter(75000);
@@ -136,7 +149,7 @@ namespace OpenSkyDive {
                         var chars=new char[131073];
                         int len=await reader.ReadBlockAsync(chars,0,chars.Length);
                         if(len==chars.Length) throw new InvalidDataException();
-                        return Response(new string(chars,0,len),nodes,jpeg!=null);
+                        return Content(new string(chars,0,len));
                     }
                 }
             }

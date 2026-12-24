@@ -124,6 +124,14 @@ public final class Access extends AccessibilityService implements Runner.Host {
                 speech=new SpeechSession(this,words->{
                     if(runner==null || ended)return;
                     if(words.equals("stop"))close();
+                    else if(words.startsWith("edit:") || words.equals("interrupt")){
+                        if(!held)pause.performClick();
+                        if(words.startsWith("edit:"))try{
+                            runner.revise(words.substring(5));
+                            status.setText("已暂停 · "+words.substring(5)+"\n说继续后重新读取窗口。");
+                            speech.say("已收到新指令");
+                        }catch(Exception error){status.setText("未接受新指令，任务保持暂停。");}
+                    }
                     else if((!held && words.equals("pause")) || (held && words.equals("resume")))pause.performClick();
                 },msg->{if(panel!=null)Toast.makeText(this,msg,Toast.LENGTH_LONG).show();});
                 speech.start();
@@ -157,7 +165,11 @@ public final class Access extends AccessibilityService implements Runner.Host {
         if(panel!=null && "press".equals(step.op) && !view.origin.isEmpty() &&
             panelBounds().contains(step.item.bounds.centerX(),step.item.bounds.centerY()))movePanel();
     }
-    @Override public Screen observe() throws Exception {return Screen.capture(getRootInActiveWindow(),selected,window,imageScope);}
+    @Override public Screen observe() throws Exception {
+        Screen view=Screen.capture(getRootInActiveWindow(),selected,window,imageScope);
+        view.classifyTimer(getPackageManager());
+        return view;
+    }
     @Override public void refreshWebTree(){
         if(Build.VERSION.SDK_INT<33)return;
         AccessibilityNodeInfo root=getRootInActiveWindow();
@@ -192,6 +204,7 @@ public final class Access extends AccessibilityService implements Runner.Host {
         confirm.setVisibility(review?View.VISIBLE:View.GONE);
         pause.setVisibility(finished?View.GONE:View.VISIBLE);
         next.setVisibility(held && !finished?View.VISIBLE:View.GONE);
+        if(speech!=null && message.startsWith("正在规划") && !held)speech.say(message);
         if(speech!=null && (review||finished||held))speech.say(review?"请核对这一步":held?"已暂停":message);
         if(finished){
             if(speech!=null)speech.stopListening();

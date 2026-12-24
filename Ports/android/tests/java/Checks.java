@@ -15,8 +15,10 @@ public final class Checks extends Instrumentation implements Runner.Host {
     private volatile boolean review,ended;
     private final StringBuilder report=new StringBuilder();
     private int count;
+    private String audioInput;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        if(args!=null)audioInput=args.getString("pcm");
         start();
     }
     private void check(boolean pass,String name) throws Exception {
@@ -66,6 +68,37 @@ public final class Checks extends Instrumentation implements Runner.Host {
             check("stop".equals(SpeechSession.command("请停止！",false)) && "pause".equals(SpeechSession.command("Please pause.",false)),"stop or pause on partial speech");
             check(SpeechSession.command("继续",false).isEmpty() && "resume".equals(SpeechSession.command("继续执行。",true)),"resume only on final speech");
             check(SpeechSession.command("确认",true).isEmpty() && SpeechSession.command("已暂停",false).isEmpty(),"no spoken approval or pause echo");
+            check(Screen.setupDigit("com.android.deskclock:id/timer_setup_digit_4","4","android.widget.Button") &&
+                !Screen.setupDigit("com.android.deskclock:id/timer_setup_digit_4","5","android.widget.Button") &&
+                !Screen.setupDigit("com.android.deskclock:id/timer_setup_delete","4","android.widget.Button"),"timer draft excludes ambiguous and delete keys");
+            VoiceTurn turn=new VoiceTurn();turn.begin();turn.speak("准备继续执行",100);
+            check(turn.hear("继续",true,130).isEmpty(),"own voice cannot resume");
+            turn.ended(160);turn.speak("已收到指令",170);
+            check(turn.hear("继续",true,210).isEmpty(),"ignore previous playback tail");
+            check(turn.hear("请先暂停",false,220).equals("pause") && turn.hear("继续",true,240).isEmpty(),"partial pause consumes the turn");
+            check(turn.hear("停止",false,250).equals("stop"),"stop overrides partial result");
+            turn.begin();
+            check(turn.hear("改成",false,1100).equals("interrupt") && turn.hear("改成找下一章",true,1200).equals("edit:找下一章"),"interrupt and keep a final correction");
+            turn.begin();
+            check(turn.hear("改成确认",true,1300).equals("pause"),"correction cannot approve");
+            turn.begin();
+            check(turn.hear("改成",false,1500).equals("interrupt") && turn.hear("继续",true,1700).equals("pause"),"revised correction cannot accidentally resume");
+            java.util.regex.Pattern route=java.util.regex.Pattern.compile(Plan.read(getTargetContext().getAssets().open("route.txt")).trim());
+            java.util.regex.Pattern denied=java.util.regex.Pattern.compile(Plan.read(getTargetContext().getAssets().open("restricted.txt")).trim(),java.util.regex.Pattern.CASE_INSENSITIVE);
+            String host="https://docs.example.org";
+            check(Reading.article(route,denied,host,host+"/guide/start","Next") &&
+                !Reading.article(route,denied,host,host+".other.org/guide/start","Next") &&
+                !Reading.article(route,denied,host,host+"/guide/delete","Next") &&
+                !Reading.article(route,denied,host,host+"/page/edit#x","Next"),"constrain article reads");
+            if(audioInput!=null){
+                turn.begin();turn.speak("正在规划",1500);
+                check(!turn.interruptPlayback(new byte[4096]),"silence keeps playback");
+                byte[] audio=android.util.Base64.decode(audioInput,android.util.Base64.DEFAULT);
+                boolean quiet=false;
+                for(int i=0;i+640<=audio.length;i+=640)
+                    if(turn.interruptPlayback(Arrays.copyOfRange(audio,i,i+640))){quiet=true;break;}
+                check(quiet,"local synthetic PCM interrupted the speaking state");
+            }
             String reply="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"answer\"}}]}";
             check(Plan.response(reply).equals("answer"),"complete response accepted");
             reject(()->Plan.response(reply.replace("stop","length")),"truncated answer rejected");

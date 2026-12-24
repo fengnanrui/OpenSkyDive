@@ -20,6 +20,7 @@ swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/*.swift -o
 swift Resources/Icon.swift
 iconutil -c icns .build/OpenSkyDive.iconset -o "$app/Contents/Resources/OpenSkyDive.icns"
 cp Resources/Info.plist "$app/Contents/"
+cp Ports/shared/{reader.txt,read.js,route.txt,restricted.txt} "$app/Contents/Resources/"
 codesign --force --sign "$identity" --timestamp=none "$app"
 codesign --verify --strict "$app"
 if [[ "$identity" != "-" ]]; then

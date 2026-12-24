@@ -18,7 +18,7 @@ final class Runner {
     }
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final Context context;
-    private final Plan.Config config;
+    private Plan.Config config;
     private final Host host;
     private final List<String> history=new ArrayList<>(),sent=new ArrayList<>();
     private final List<Screen> dispatches=new ArrayList<>();
@@ -55,6 +55,11 @@ final class Runner {
         return results;
     }
     String transferSummary(){return String.join("\n",recentResults(history));}
+    void revise(String goal)throws Exception{
+        Plan.Config updated=new Plan.Config(goal,config.endpoint,config.key,config.model,false);
+        updated.extended=config.extended;updated.vision=config.vision;updated.talk=config.talk;
+        pause();history.clear();config=updated;
+    }
     void handoff(){
         pause();
         pinnedOrigin=null;
@@ -242,6 +247,11 @@ final class Runner {
                 step.item.name.equals(item.name) && item.value.equals(step.text))verified=true;
             if((edit && !verified) || after.same(before)) {finish("未核对到变化，已停止。请检查目标，避免重试。");return;}
             String evidence=verified?"已回读核对输入":"窗口已变化，操作效果待核对";
+            if(step.item.timerDigit){
+                String time=after.timerReading();
+                if(time.isEmpty() || time.equals(before.timerReading())){finish("未核对到计时器读数变化。");return;}
+                evidence="当前计时器草稿 · "+time;
+            }
             history.add(step.op+" "+step.item.name+" · "+evidence);
             if(!config.demo && !config.cloud())finish(evidence);
             else if(!before.origin.isEmpty() && "press".equals(step.op)){

@@ -51,6 +51,7 @@ extension Notification.Name {
 final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let session = Session()
     let voice = Voice()
+    lazy var reader=DocumentReader(session:session)
     private var panel: CommandPanel?
     private var advanced: NSWindow?
     private var preferences: NSWindow?
@@ -58,16 +59,32 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     func applicationDidFinishLaunching(_ notification:Notification) {
         session.provider.local = LocalModel.available
-        // Only the app bundle restores the user's saved default. Command-line
-        // test tools never inherit a real model or a Keychain authorization.
+        // Keychain can wait for user interaction. Never block the command
+        // bar or replace a provider selected while the prompt was pending.
         if Bundle.main.bundleIdentifier=="local.tandem.mac" {
-            do {
-                if let saved=try SavedAPI.standard.load() {
-                    session.provider=saved
-                    session.savedAPI=true
+            let arguments=CommandLine.arguments
+            if let index=arguments.firstIndex(of:"--openai-profile"){
+                do {
+                    guard index+1<arguments.count else {throw Problem("Missing configuration file.")}
+                    session.provider=try Provider.openAIConfiguration(from:URL(fileURLWithPath:arguments[index+1]))
+                } catch {session.keychainIssue="Could not read the selected OpenAI profile. Check Settings."}
+            } else {
+                let original=session.provider
+                Task {
+                    do {
+                        let saved=try await Task.detached {try SavedAPI.standard.load()}.value
+                        guard let saved,session.provider==original,!session.savedAPI else {return}
+                        guard !session.phase.active,preferences==nil,advanced==nil else {
+                            session.keychainIssue="A saved API became available while busy. Reopen the app to restore it."
+                            return
+                        }
+                        session.provider=saved
+                        session.savedAPI=true
+                        reader.refreshProvider()
+                    } catch {
+                        if !session.savedAPI {session.keychainIssue="Could not restore the saved API. Check Keychain access or save it again."}
+                    }
                 }
-            } catch {
-                session.keychainIssue="Could not restore the saved API. Check Keychain access or save it again."
             }
         }
         session.live = true
@@ -92,7 +109,7 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
                 self.panel?.orderOut(nil)
             } else { self.show() }
         }
-        show()
+        if CommandLine.arguments.contains("--reader") {reader.show()} else {show()}
     }
 
     @objc private func activated(_ notification:Notification) {
@@ -120,6 +137,7 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     @objc private func suspendInput(_ notification:Notification) {
+        reader.suspend()
         ScreenInk.shared.clear()
         voice.stop()
         Companion.shared.conversation.close()

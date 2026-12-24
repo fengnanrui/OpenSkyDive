@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Windows.Automation;
 
 namespace OpenSkyDive {
-    internal sealed class Target {
+    internal sealed partial class Target {
         [DllImport("user32.dll")] static extern bool EnumWindows(Visitor visitor,IntPtr data);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);

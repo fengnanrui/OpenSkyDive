@@ -17,7 +17,7 @@ final class Screen {
         final AccessibilityNodeInfo node;
         final Rect bounds=new Rect();
         final boolean edit;
-        boolean navigation;
+        boolean navigation,timerDigit;
         Item(int index,String title,String kind,String current,AccessibilityNodeInfo source,String... actions) {
             id=index; name=title;role=kind;value=current;node=source;
             ops.add("read");ops.addAll(Arrays.asList(actions));
@@ -26,7 +26,7 @@ final class Screen {
         }
         boolean same(Item i) {
             return id==i.id && Objects.equals(node,i.node) && name.equals(i.name) && role.equals(i.role) &&
-                value.equals(i.value) && ops.equals(i.ops) && bounds.equals(i.bounds) && navigation==i.navigation;
+                value.equals(i.value) && ops.equals(i.ops) && bounds.equals(i.bounds) && navigation==i.navigation && timerDigit==i.timerDigit;
         }
     }
     final ArrayList<Item> items=new ArrayList<>();
@@ -38,6 +38,26 @@ final class Screen {
     private int remaining=720;
     private final long deadline=SystemClock.uptimeMillis()+3500;
     Screen(String pkg,int id) {app=pkg;window=id;}
+    String timerReading(){
+        for(Item item:items)if(item.node!=null && (app+":id/timer_setup_time").equals(item.node.getViewIdResourceName()))
+            return item.name;
+        return "";
+    }
+    static boolean setupDigit(String id,String label,String role){
+        return label.matches("[0-9]") && role.equals("android.widget.Button") &&
+            ("com.android.deskclock:id/timer_setup_digit_"+label).equals(id);
+    }
+    // A digit only changes an unstarted timer draft. Never classify start,
+    // delete, an arbitrary keypad or a user-installed lookalike as safe.
+    void classifyTimer(android.content.pm.PackageManager pm){
+        if(!app.equals("com.android.deskclock") || !origin.isEmpty() || protectedContent || timerReading().isEmpty())return;
+        try{
+            android.content.pm.ApplicationInfo info=pm.getApplicationInfo(app,0);
+            if((info.flags&android.content.pm.ApplicationInfo.FLAG_SYSTEM)==0)return;
+        }catch(android.content.pm.PackageManager.NameNotFoundException denied){return;}
+        for(Item item:items)if(item.node!=null && item.ops.contains("press"))
+            item.timerDigit=setupDigit(item.node.getViewIdResourceName(),item.name,item.role);
+    }
     boolean webTitleOnly() {
         if(origin.isEmpty())return false;
         for(int i=0;i<items.size();i++)

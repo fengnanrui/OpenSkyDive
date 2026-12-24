@@ -119,6 +119,23 @@ namespace OpenSkyDive {
                         engine.SetInputToNull();
                     }
                 }
+                using(var other=new SpeechSynthesizer())
+                using(var sink=new MemoryStream())
+                using(var input=new MemoryStream()){
+                    other.SelectVoice(speech.Voice.Name);
+                    other.SetOutputToWaveStream(sink);
+                    speech.SetOutputToWaveStream(input);
+                    speech.Speak("先暂停");
+                    speech.SetOutputToNull();
+                    input.Position=0;
+                    engine.SetInputToWaveStream(input);
+                    other.SpeakAsync(String.Concat(Enumerable.Repeat("正在阅读当前文档。",50)));
+                    var signal=engine.Recognize();
+                    other.SpeakAsyncCancelAll();
+                    Check(signal!=null && Agent.Transport(signal.Text,true)=="pause" && sink.Length>44,
+                        "synthetic interruption during independent output rendering");
+                    engine.SetInputToNull();
+                }
                 grammar.SetMode(false);
                 Check(engine.Grammars.Count(g=>g.Enabled)==1 && engine.Grammars.OfType<DictationGrammar>().Single().Enabled,
                     "open dictation restored after controls");
@@ -138,6 +155,13 @@ namespace OpenSkyDive {
             agent.Shown+=async delegate {
                 try {
                     await Task.Run((Action)Live);
+                    Check(Agent.Echo("继续","稍后继续执行") && !Agent.Echo("改成","正在读取"),"echo tail filters a spoken resume");
+                    string host="https://sample.org";
+                    Check(Target.Article(host+"/docs/start",host,"Next page") &&
+                        !Target.Article(host+".other.org/docs/start",host,"Next") &&
+                        !Target.Article(host+"/docs/delete",host,"Next") &&
+                        !Target.Article(host+"/docs/start?run=1",host,"Next") &&
+                        !Target.Article(host+"/docs/start",host,"送出并确认"),"document route and origin check");
                     Check(Agent.Transport("请停止！",false)=="stop" && Agent.Transport("Please pause.",false)=="pause","partial speech can stop or pause");
                     Check(Agent.Transport("继续",false)=="" && Agent.Transport("确认",true)=="" && Agent.Transport("resume",true)=="resume","only final speech can resume, never approve");
                     Reject(()=>Planner.Response("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"{\\\"operation\\\":\\\"done\\\",\\\"summary\\\":\\\"ok\\\"}\"}}]}",new List<Node>()),"reject truncated provider reply");

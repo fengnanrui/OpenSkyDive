@@ -25,6 +25,7 @@ private struct Tray: View {
 
     var body: some View {
         Button("Control computer") { controller.show() }
+        Button("Read documents…") { controller.reader.show() }.disabled(session.phase.active)
         Button("Draw on screen") {
             controller.show()
             _ = ScreenInk.shared.begin()

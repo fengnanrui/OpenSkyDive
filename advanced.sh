@@ -5,6 +5,7 @@ source ./env.sh
 export NSUnbufferedIO=YES
 mkdir -p .build/v3
 case "${1:-web}" in
+reading) swiftc -swift-version 5 -parse-as-library Tests/ReadingRun.swift -o .build/v3/ReadingRun; exec .build/v3/ReadingRun;;
 web) name=WebRun;;
 long) name=LongRun;;
 hour) name=HourRun;;

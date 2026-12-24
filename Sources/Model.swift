@@ -242,7 +242,7 @@ struct PracticePlanner {
     }
 }
 
-struct Provider {
+struct Provider:Equatable {
     var endpoint = "https://api.openai.com/v1/chat/completions"
     var model = "gpt-4.1-mini"
     var key = ""
@@ -389,6 +389,11 @@ enum PlannerAPI {
     }
 
     static func request(for input: Input, provider: Provider) throws -> URLRequest {
+        return try request(content:String(decoding:JSONEncoder().encode(input),as:UTF8.self),
+                           image:input.image,instructions:instructions,provider:provider)
+    }
+
+    static func request(content:String, image:VisualFrame?, instructions:String, provider:Provider) throws -> URLRequest {
         try provider.validate()
         guard let url = provider.url else { throw Problem("Invalid provider URL.") }
         var request = URLRequest(url: url, timeoutInterval: provider.responses ? 70 : 35)
@@ -397,11 +402,10 @@ enum PlannerAPI {
         if !provider.key.isEmpty {
             request.setValue("Bearer " + provider.key, forHTTPHeaderField: "Authorization")
         }
-        let content = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
         if provider.responses {
             // Responses JSON mode requires the format in an input message too.
             var parts = [["type":"input_text","text":"Return one JSON decision for this observation.\n" + content]]
-            if let frame = input.image {
+            if let frame = image {
                 guard frame.scope == .window else { throw Problem("Full displays are local only.") }
                 parts.append(["type":"input_image","image_url":"data:image/jpeg;base64," + frame.jpeg.base64EncodedString()])
             }
@@ -414,7 +418,7 @@ enum PlannerAPI {
             return request
         }
         var userContent: Any = content
-        if let frame = input.image {
+        if let frame = image {
             guard frame.scope == .window else { throw Problem("Full displays are local only.") }
             userContent = [["type":"text","text":content],
                            ["type":"image_url","image_url":["url":"data:image/jpeg;base64," + frame.jpeg.base64EncodedString()]]] as [[String:Any]]
@@ -429,6 +433,14 @@ enum PlannerAPI {
     }
 
     static func decode(_ data: Data, responses: Bool = false) throws -> Proposal {
+        let content=try output(data,responses:responses)
+        guard let action=try? JSONDecoder().decode(Proposal.self,from:content) else {
+            throw Problem("Expected a single JSON action from the model. Nothing dispatched.")
+        }
+        return action
+    }
+
+    static func output(_ data:Data,responses:Bool) throws -> Data {
         if responses {
             guard data.count <= 128_000,
                   let result = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
@@ -440,31 +452,34 @@ enum PlannerAPI {
             guard items.allSatisfy({ ["message","reasoning"].contains($0["type"] as? String ?? "") }),
                   messages.count == 1, messages[0]["role"] as? String == "assistant",
                   let parts = messages[0]["content"] as? [[String:Any]], parts.count == 1,
-                  parts[0]["type"] as? String == "output_text", let text = parts[0]["text"] as? String,
-                  let action = try? JSONDecoder().decode(Proposal.self,from:Data(text.utf8)) else {
+                  parts[0]["type"] as? String == "output_text", let text = parts[0]["text"] as? String else {
                 throw Problem("Expected exactly one JSON decision. Nothing dispatched.")
             }
-            return action
+            return Data(text.utf8)
         }
         guard data.count <= 128_000,
               let choices = try? JSONDecoder().decode(Response.self, from: data).choices, choices.count == 1,
-              let content = choices.first?.message.content,
-              let proposal = try? JSONDecoder().decode(Proposal.self, from: Data(content.utf8)) else {
+              let content = choices.first?.message.content else {
             throw Problem("Expected a single JSON action from the model. Check Chat Completions compatibility.")
         }
-        return proposal
+        return Data(content.utf8)
     }
 
     static func next(_ input: Input, provider: Provider) async throws -> Proposal {
         if provider.local { return try await LocalModel.next(input) }
+        let data=try await send(request(for:input,provider:provider),responses:provider.responses)
+        return try decode(data,responses:provider.responses)
+    }
+
+    static func send(_ request:URLRequest,responses:Bool) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForResource = provider.responses ? 85 : 60
+        config.timeoutIntervalForResource = responses ? 85 : 60
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (stream, response) = try await session.bytes(for: request(for: input, provider: provider))
+        let (stream, response) = try await session.bytes(for:request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Problem("Provider returned HTTP \(status). Check the model, endpoint and authorization.") }
         guard response.expectedContentLength <= 128_000 else { throw Problem("Response too large.") }
@@ -473,7 +488,7 @@ enum PlannerAPI {
             guard data.count < 128_000 else { throw Problem("Response too large.") }
             data.append(byte)
         }
-        return try decode(data,responses:provider.responses)
+        return data
     }
 }
 
