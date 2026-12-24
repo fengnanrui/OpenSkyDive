@@ -153,7 +153,7 @@ struct SharePreview: View {
                 }.buttonStyle(.plain).help("Inspect full image")
                 VStack(alignment:.leading,spacing:5) {
                     Button("Enlarge") { zoom = true }
-                    Button("Remove") { session.readWindow(id) }
+                    if !session.usingEdge {Button("Remove") { session.readWindow(id) }}
                 }
                 Toggle(session.provider.local
                        ? "Use every visible pixel in this image locally. No redaction."
@@ -176,7 +176,7 @@ struct SharePreview: View {
                     }
                 }.padding().frame(width:780,height:500)
             }
-            if frame.scope == .window && session.nextTarget == nil {
+            if !session.usingEdge && frame.scope == .window && session.nextTarget == nil {
                 Toggle("Plan a mouse click, drag or scroll from this image",isOn:$pointer).disabled(!armed)
             }
             if !omitted.isEmpty { Text("Remove the image before excluding controls.").foregroundStyle(.orange) }
@@ -205,8 +205,11 @@ struct SharePreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(session.provider.local ? "Use this observation on device?" : session.usingEdge ? "Share text from \(scene.window)?" : continuous ? "Share public pages for this task?" : "Share this observation once?", systemImage: "network").font(.headline)
-            if session.usingEdge && omitted.isEmpty {
+            Label(session.provider.local ? "Use this observation on device?" : session.usingEdge ? "Share \(session.pixels == nil ? "text" : "chart image") from \(scene.window)?" : continuous ? "Share public pages for this task?" : "Share this observation once?", systemImage: "network").font(.headline)
+            if session.usingEdge && session.pixels != nil {
+                Text("Allow for task includes updated pictures of this chart and requested hovering. Clicks and drags require approval.")
+                    .fixedSize(horizontal:false,vertical:true)
+            } else if session.usingEdge && omitted.isEmpty {
                 Text(session.provider.local ? "Allow for task lets the local model browse this tab on this site." :
                        "Allow for task shares updated text from this Edge tab on this site, including signed-in content, and permits low-risk browsing until the task ends.")
                     .fixedSize(horizontal:false,vertical:true)
@@ -254,11 +257,14 @@ struct SharePreview: View {
                     Button("Plan drag locally") { session.planDrop(id) }.buttonStyle(Solid()).disabled(!armed || !includePixels || !omitted.isEmpty)
                 } else if session.usingEdge {
                     Button(session.provider.local ? "Plan once" : "Share once") {
-                        session.share(id,excluding:omitted)
-                    }.disabled(!armed)
+                        session.share(id,excluding:omitted,includePixels:session.pixels != nil && includePixels,
+                                      pointer:session.pixels != nil && !session.provider.local)
+                    }.disabled(!armed || (session.pixels != nil && (!includePixels || !omitted.isEmpty)))
                     if omitted.isEmpty {
-                        Button("Allow for task") { session.share(id,continuous:true) }
-                            .buttonStyle(Solid()).disabled(!armed)
+                        Button("Allow for task") {
+                            session.share(id,includePixels:session.pixels != nil && includePixels,
+                                          pointer:session.pixels != nil && !session.provider.local,continuous:true)
+                        }.buttonStyle(Solid()).disabled(!armed || (session.pixels != nil && !includePixels))
                     }
                 } else {
                 Button(session.provider.local ? "Plan locally" : "Share & plan") { session.share(id, excluding: omitted, includePixels:session.pixels != nil && includePixels, pointer:session.pixels != nil && pointer, continuous:continuous) }.buttonStyle(Solid()).disabled(!armed || session.readingImage || (session.pixels != nil && (!includePixels || !omitted.isEmpty)))

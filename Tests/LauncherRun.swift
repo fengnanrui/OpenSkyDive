@@ -39,6 +39,47 @@ import AppKit
             try await settle()
             guard !note.isVisible,!pointer.isVisible else {throw Problem("Leftover annotation")}
             print("PASS typed note, click-through pointer and clear")
+            session.draft="打开画笔"
+            session.start(entry:.typed)
+            try await settle()
+            let surface=try window("Tandem Drawing")
+            let tools=try window("Tandem Pen")
+            let ink=ScreenInk.shared
+            guard let view=surface.contentView,ink.drawing,!surface.ignoresMouseEvents,
+                  tools.frame.width>250,session.calls==0 else {throw Problem("Pen did not open locally")}
+            func draw(_ y:CGFloat) throws {
+                for (kind,x) in [(NSEvent.EventType.leftMouseDown,130),(.leftMouseDragged,180),(.leftMouseUp,180)] {
+                    guard let event=NSEvent.mouseEvent(with:kind,location:NSPoint(x:CGFloat(x),y:y),
+                        modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:surface.windowNumber,
+                        context:nil,eventNumber:1,clickCount:1,pressure:1) else {throw Problem("No mouse event")}
+                    surface.sendEvent(event)
+                }
+            }
+            ink.width=10
+            ink.color=0
+            try draw(155)
+            ink.color=4
+            try draw(190)
+            try await settle()
+            let sampleArea=NSRect(x:145,y:145,width:20,height:20)
+            guard ink.count==2,let bitmap=view.bitmapImageRepForCachingDisplay(in:sampleArea) else {throw Problem("Missing strokes")}
+            view.cacheDisplay(in:sampleArea,to:bitmap)
+            guard let pixel=bitmap.colorAt(x:bitmap.pixelsWide/2,y:bitmap.pixelsHigh/2)?.usingColorSpace(.sRGB),
+                  pixel.redComponent>0.6,pixel.greenComponent<0.6,pixel.alphaComponent>0.8 else {throw Problem("Missing red pixels")}
+            func penKey(_ code:UInt16,_ chars:String,_ flags:NSEvent.ModifierFlags) throws {
+                guard let event=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:surface.windowNumber,context:nil,
+                    characters:chars,charactersIgnoringModifiers:chars,isARepeat:false,keyCode:code) else {throw Problem("Missing key")}
+                surface.sendEvent(event)
+            }
+            try penKey(6,"z",.command)
+            try penKey(53,"\u{1b}",[])
+            guard !tools.isVisible,surface.ignoresMouseEvents,ink.count==1,!ink.drawing else {throw Problem("Undo or Esc failed")}
+            session.draft="清除标注"
+            session.start(entry:.typed)
+            try await settle()
+            guard !surface.isVisible,ink.count==0 else {throw Problem("Stale drawing")}
+            print("PASS real drawing panel received two strokes, rendered red pixels, undid one, Esc restored click-through and clear removed it")
             session.draft = "Open https://example.org in Safari"
             session.start()
             try await settle()

@@ -72,6 +72,10 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
         }
         session.live = true
         session.presentCue = Highlight.shared.present
+        session.presentStroke = { points,color in
+            guard let primary=NSScreen.screens.first else {return false}
+            return ScreenInk.shared.draw(points.map{ CGPoint(x:$0.x,y:primary.frame.maxY-$0.y) },color:color)
+        }
         remember(NSWorkspace.shared.frontmostApplication)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(activated(_:)),
             name:NSWorkspace.didActivateApplicationNotification,object:nil)
@@ -116,6 +120,7 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     @objc private func suspendInput(_ notification:Notification) {
+        ScreenInk.shared.clear()
         voice.stop()
         Companion.shared.conversation.close()
         NotificationCenter.default.post(name:.tandemStopVoice,object:nil)
@@ -383,7 +388,7 @@ struct CommandBar: View {
                     session.start(entry:.typed)
                 }
             Button(action:dictate) {
-                Image(systemName:listening ? "stop.circle.fill" : "mic")
+                Image(systemName:chat.nearSpeech ? "waveform" : listening ? "stop.circle.fill" : "mic")
                     .font(.system(size:18,weight:.medium))
                     .foregroundStyle(listening ? Color.red : .white)
                     .frame(width:38,height:38).contentShape(Circle())
@@ -444,7 +449,7 @@ struct CommandBar: View {
                 Spacer()
                 if #available(macOS 26,*), session.supportsLiveTalk {
                     Button(action:dictate) {
-                        Image(systemName:chat.audio == nil ? "mic" : "stop.circle.fill")
+                        Image(systemName:chat.nearSpeech ? "waveform" : chat.audio == nil ? "mic" : "stop.circle.fill")
                             .foregroundStyle(chat.audio == nil ? Color.primary : Color.red)
                     }.accessibilityLabel(chat.audio == nil ? "Live Talk" : "End Live Talk")
                 }

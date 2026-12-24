@@ -53,6 +53,7 @@ final class Companion {
             NotificationCenter.default.post(name:.tandemFocusReply,object:nil)
         }
         if id == 2 {
+            ScreenInk.shared.finish()
             quick = false
             NotificationCenter.default.post(name:.tandemStopVoice,object:nil)
             conversation.close()
@@ -152,6 +153,9 @@ private final class ReplyPanel: NSPanel {
     private var monitor: Task<Void,Never>?
     @Published private(set) var audio: Duplex?
     @Published private(set) var ready = false
+    @Published private(set) var nearSpeech = false
+    private var settling:Task<Void,Never>?
+    private var interruptedApply:UUID?
     private var deadline: Task<Void,Never>?
     private var awaitingCommand = false
     private var lastWasFinal = false
@@ -193,6 +197,11 @@ private final class ReplyPanel: NSPanel {
     @available(macOS 26,*)
     private func start(_ duplex:Duplex, session:Session, offline:AVAudioFormat?) async {
         guard audio === duplex else { return }
+        duplex.onVoice = { [weak self,weak duplex,weak session] speaking in
+            guard let self,let duplex,self.audio === duplex else{return}
+            self.nearSpeech=speaking
+            session?.nearSpeech=speaking
+        }
         duplex.onFault = { [weak self,weak duplex,weak session] reason in
             guard let self, let duplex, self.audio === duplex else { return }
             if self.ready { session?.pause() }
@@ -227,6 +236,10 @@ private final class ReplyPanel: NSPanel {
     }
 
     func disconnect() {
+        settling?.cancel()
+        settling=nil
+        interruptedApply=nil
+        nearSpeech=false
         deadline?.cancel()
         audio?.stop()
         audio = nil
@@ -255,7 +268,7 @@ private final class ReplyPanel: NSPanel {
 
     func progress(_ session:Session) {
         if audio != nil && !session.supportsLiveTalk { disconnect(); return }
-        guard ready, let audio, !hearing, reply.isEmpty else { return }
+        guard ready, let audio, !hearing, !nearSpeech, reply.isEmpty else { return }
         let cue:String
         let zh = voice.locale.language.languageCode?.identifier == "zh"
         switch session.phase {
@@ -297,8 +310,10 @@ private final class ReplyPanel: NSPanel {
         if session.browser.manual || !session.supportsLiveTalk || !session.live { close(); return }
         // A stop may interrupt immediately. No positive action ever runs from
         // an interim transcript, even when the recognizer pauses mid-sentence.
-        if Self.isStop(text) { session.stop(); close(); return }
+        if Self.isStop(text) { ScreenInk.shared.finish(); session.stop(); close(); return }
         if !hearing {
+            settling?.cancel()
+            interruptedApply = [.applying,.pausing].contains(session.phase) ? session.taskID : nil
             reuseGrant = session.automatic && session.phase != .applying
             awaitingCommand = commands && !session.phase.active
             startingDraft = session.draft
@@ -314,6 +329,8 @@ private final class ReplyPanel: NSPanel {
 
     private func finishTurn(_ session:Session) {
         guard hearing, ready else { return }
+        let interrupted=interruptedApply
+        interruptedApply=nil
         let words = collected.trimmingCharacters(in:.whitespacesAndNewlines)
         let command = Self.normalized(words)
         let grant = reuseGrant
@@ -321,15 +338,38 @@ private final class ReplyPanel: NSPanel {
         reuseGrant = false
         collected = ""
         reply = ""
-        guard session.revision == heardRevision, session.supportsLiveTalk, session.live, !session.browser.manual else { return }
+        guard session.supportsLiveTalk, session.live, !session.browser.manual else {return}
+        if let interrupted {
+            guard interrupted==session.taskID,[.pausing,.paused].contains(session.phase) else {return}
+        } else if session.revision != heardRevision {return}
         guard lastWasFinal, !command.isEmpty, !Policy.sensitive(words) else {
             issue = "Incomplete or private speech. Please try again."
             return
         }
-        if Self.isStop(words) { session.stop(); close(); return }
+        if Self.isStop(words) { ScreenInk.shared.finish(); session.stop(); close(); return }
         if ["pause","wait","暂停","等等","等一下"].contains(command) { progress(session); return }
         if ["yes","ok","approve","确认","同意","好","确定","执行"].contains(command) {
             issue = "Voice cannot approve a pending action."
+            return
+        }
+        if let interrupted,session.phase == .pausing {
+            // The driver is still unwinding. Keep this completed turn immutable.
+            // A new utterance or keyboard takeover cancels this continuation.
+            settling=Task { [weak self,weak session] in
+                for _ in 0..<60 {
+                    do {try await Task.sleep(for:.milliseconds(50))} catch {return}
+                    guard let self,let session,self.ready,session.taskID==interrupted else{return}
+                    if session.phase == .pausing {continue}
+                    guard session.phase == .paused,session.supportsLiveTalk else {return}
+                    do {
+                        try session.redirect(words,continueLocal:false,entry:.spoken)
+                        self.issue=""
+                    } catch { self.issue=error.localizedDescription }
+                    return
+                }
+                self?.disconnect()
+                self?.issue="Check the last action before continuing."
+            }
             return
         }
         if awaitingCommand {

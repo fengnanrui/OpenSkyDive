@@ -33,6 +33,29 @@ struct TurnBoundary {
     }
 }
 
+/// Reduce playback on sustained near-end energy before transcription returns.
+/// A cough can lower the volume but cannot approve, dispatch or cancel a task.
+struct SpeechDucking {
+    private var onset=0.0
+    private var release=0.0
+    private var floor = -65.0
+    private(set) var active=false
+    mutating func process(power:Double,seconds:Double)->Bool {
+        let level=10*log10(max(1e-10,power))
+        if level>max(-42,floor+12) {
+            onset += seconds
+            release=0
+            if onset>=0.075 { active=true }
+        } else {
+            onset=0
+            release += seconds
+            if release>=0.32 { active=false }
+            if !active { floor += 0.04*(max(-72,level)-floor) }
+        }
+        return active
+    }
+}
+
 /// One graph for far-end speech and processed near-end capture. The offline input
 /// is used only by the synthetic acceptance test, never by the app UI.
 @MainActor final class Duplex {
@@ -52,6 +75,9 @@ struct TurnBoundary {
     private var tapped = false
     private(set) var outputFrames = 0
     private(set) var interrupted = 0
+    private(set) var duckCount = 0
+    private(set) var ducked = false
+    var onVoice: (Bool)->Void = {_ in}
     private(set) var speaking = false
     private var queued = 0
     private var synthesized = false
@@ -93,6 +119,7 @@ struct TurnBoundary {
         pump = Task { [weak self] in
             var turn = first
             var boundary = TurnBoundary()
+            var ducking = SpeechDucking()
             for await b in buffers {
                 guard let self, self.running, !Task.isCancelled else { return }
                 guard b.format == source, let pcm = Self.convert(b,using:converter) else {
@@ -105,7 +132,15 @@ struct TurnBoundary {
                     let n = Int(b.frameLength)
                     var energy:Float = 0
                     for i in 0..<n { energy += data[i]*data[i] }
-                    if boundary.ended(power:Double(energy)/Double(n),seconds:Double(n)/b.format.sampleRate) {
+                    let power=Double(energy)/Double(n), duration=Double(n)/b.format.sampleRate
+                    let near=ducking.process(power:power,seconds:duration)
+                    if near != self.ducked {
+                        self.ducked=near
+                        if near && self.speaking { self.duckCount+=1 }
+                        self.player.volume=near ? 0.12 : 1
+                        self.onVoice(near)
+                    }
+                    if boundary.ended(power:power,seconds:duration) {
                         turn.sink.finish()
                         do {
                             try await turn.analyzer.finalizeAndFinishThroughEndOfInput()
@@ -244,6 +279,8 @@ struct TurnBoundary {
         guard !stopped else { return }
         stopped = true
         running = false
+        ducked=false
+        onVoice(false)
         silence()
         if tapped { engine.inputNode.removeTap(onBus:0); tapped = false }
         engine.stop()

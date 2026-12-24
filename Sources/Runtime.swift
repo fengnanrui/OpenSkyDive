@@ -18,14 +18,17 @@ struct Runtime {
     private var evidence = [String]()
 
     mutating func remember(_ ids:[Int], from scene:SceneState) {
-        for id in ids.prefix(4) {
+        for id in ids.prefix(32) {
             guard let row = scene.controls.first(where:{ $0.id == id && ($0.browsing || $0.edge != nil) }) else { continue }
             let fact = [row.label,row.value,row.path ?? ""].filter{ !$0.isEmpty }.joined(separator:" · ")
             guard !Policy.sensitive(fact) else { continue }
             let entry = "\(scene.window) — \(fact.prefix(300))"
             if !evidence.contains(entry) { evidence.append(entry) }
         }
-        evidence = Array(evidence.suffix(10))
+        // Bound both many short labels and a few large, multilingual rows.
+        while evidence.count>48 || evidence.reduce(0, { $0+$1.utf8.count })>12000 {
+            evidence.removeFirst()
+        }
     }
 
     mutating func switched(_ review: Review, to destination: Target) {
@@ -54,7 +57,7 @@ struct Runtime {
         let verified: Bool
         if last.proposal.operation == .openApp {
             verified = activatedApp != nil && activatedApp == observed && scene.app == observed?.name
-        } else if last.item.edge != nil || (last.item.browsing && last.proposal.operation == .press) {
+        } else if last.proposal.operation == .hover || last.item.edge != nil || (last.item.browsing && last.proposal.operation == .press) {
             verified = visited
         } else {
             verified = ResultCheck.verified(last, after:scene)

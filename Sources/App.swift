@@ -25,6 +25,13 @@ private struct Tray: View {
 
     var body: some View {
         Button("Control computer") { controller.show() }
+        Button("Draw on screen") {
+            controller.show()
+            _ = ScreenInk.shared.begin()
+        }.disabled(session.phase.active)
+        Button("Clear annotations") {
+            _ = Highlight.shared.present(.clear,frame:nil,target:nil)
+        }
         if session.phase.active {
             Button(session.phase == .paused ? "Resume" : "Pause") {
                 if session.phase == .paused { session.resume() } else { session.pause() }

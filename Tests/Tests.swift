@@ -182,6 +182,9 @@ struct Tests {
         try check(ScreenCommand.read("圈出 Increment") == .mark("Increment") &&
                   ScreenCommand.read("留个便签：复查") == .note("复查") &&
                   ScreenCommand.read("留个便签：密码") == nil,"local screen cues and private note rejection")
+        try check(ScreenCommand.read("打开画笔") == .pen && ScreenCommand.read("撤销一笔") == .undoInk &&
+                  ScreenCommand.read("Finish drawing") == .finishInk && ScreenCommand.read("不要打开画笔") == nil,
+                  "only explicit local pen commands")
         guard let safari = installed.first(where:{ $0.id == "com.apple.Safari" }) else {
             throw CheckFailure(message:"Safari missing from system choices")
         }
@@ -395,11 +398,11 @@ struct Tests {
         try check(rejects { _ = try PlannerAPI.decode(Data("bad".utf8)) }, "malformed provider reply blocked")
         let responsesProvider = Provider(endpoint:Provider.responsesEndpoint,model:Provider.responsesModel,key:"synthetic-test")
         let customAPI=Provider(endpoint:"https://gateway.example.org/v1/chat/completions",model:"custom-model",
-                               key:"example-only",allowPublicWeb:true,edgeSites:"https://example.org")
+                               key:"example-only",allowPublicWeb:true,edgeSites:"https://example.org",edgePictures:true)
         let restoredAPI=try SavedAPI.decode(SavedAPI.encode(customAPI))
         try check(restoredAPI.endpoint==customAPI.endpoint && restoredAPI.key==customAPI.key &&
                   restoredAPI.model==customAPI.model && !restoredAPI.local && restoredAPI.trustedEdgeSites.isEmpty &&
-                  !restoredAPI.allowPublicWeb,"custom API restores endpoint and key together without site grants")
+                  !restoredAPI.edgePictures && !restoredAPI.allowPublicWeb,"custom API restores endpoint and key without picture or site grants")
         try check(rejects { _ = try SavedAPI.encode(Provider(endpoint:"http://example.org/api",key:"example-only")) } &&
                   rejects { _ = try SavedAPI.decode(Data("bad".utf8)) } &&
                   rejects { _ = try SavedAPI.encode(Provider()) },"reject corrupt, insecure or keyless saved configuration")
@@ -422,6 +425,14 @@ struct Tests {
                   EdgeKind.address("Use Edge to open \(site) and find the title")?.absoluteString==site &&
                   !EdgeKind.current("打开计算器") && EdgeKind.address("用 Edge 打开 \(site) 找出第一篇文章")?.absoluteString==site,
                   "current tab and explicit Edge address route without an isolated browser")
+        try check(EdgeKind.current("圈出图表最高点") && !EdgeKind.current("屏幕便签 记得看图表") &&
+                  EdgeKind.embedded("查看这个 iframe") && EdgeKind.embedded("嵌入式网页") &&
+                  !EdgeKind.embedded("read the main page") && !EdgeKind.visual("read the table"),
+                  "explicit canvas and embedded-page routing preserves local notes")
+        try check(EdgeTab.matchingHosts(["test.com","sub.test.com"],request:"看 SUB.test.com 的 iframe") == [1] &&
+                  EdgeTab.matchingHosts(["test.com"],request:"read wrong.test.com iframe").isEmpty &&
+                  EdgeTab.matchingHosts(["a.test","a.test"],request:"a.test iframe").count==2,
+                  "frame host is exact and duplicate candidates remain ambiguous")
         let grants = Provider(edgeSites:"https://example.org/, http://no.test https://x.test:99 https://user@site.test https://deny.test/path https://q.test/?p=1")
         try check(grants.trustedEdgeSites == ["https://example.org"],"only exact HTTPS origins qualify")
         func allowsEdge(_ kind:EdgeKind,_ label:String,_ query:String?=nil,_ value:String="") throws -> Bool {
@@ -462,6 +473,12 @@ struct Tests {
         let carried = research.input(request:"Compare",snapshot:facts,plan:nil,visual:nil,omitted:[])
         try check(carried.savedEvidence?.count == 1 && carried.savedEvidence?.first?.contains("Index") == true,
                   "only literal existing public rows are retained once")
+        let rows=(1...9).map{Control(id:$0,role:"Edge text",label:"Row \($0)",value:"",press:false,replace:false,edge:.text)}
+        var ledger=Runtime()
+        ledger.remember(Array(1...7),from:SceneState(app:"Edge",window:"one",controls:rows,truncated:false))
+        ledger.remember([8,9],from:SceneState(app:"Edge",window:"two",controls:rows,truncated:false))
+        let remembered=ledger.input(request:"Compare",snapshot:facts,plan:nil,visual:nil,omitted:[]).savedEvidence
+        try check(remembered?.count==9 && remembered?[6].contains("Row 7")==true,"multi-page comparisons keep every requested row beyond four")
         research.record(follow)
         try check(research.reconcile(facts,request:"Compare")?.verified == false,"link requires a matching navigation receipt")
         let article = URL(string:site+"author")!
@@ -615,6 +632,24 @@ struct Tests {
         try check(!String(decoding:raw,as:UTF8.self).contains("jpeg") &&
                  String(decoding:packet.httpBody!,as:UTF8.self).contains("image_url"), "only explicit multimodal request embeds image")
         let windowImage = VisualFrame(jpeg:sample,bounds:bounds,scope:.window,windowID:77)
+        let line=Proposal(operation:.completed,summary:"Result",ink:[0,0,500,500,1000,1000],color:"red")
+        let (stroke,pen)=try line.stroke(in:windowImage,request:"用红线圈出最高柱")
+        try check(stroke==[CGPoint(x:100,y:100),CGPoint(x:500,y:400),CGPoint(x:900,y:700)] && pen==0,
+                  "annotation maps to the chart crop")
+        try check(rejects{ _=try line.stroke(in:windowImage,request:"read value") } &&
+                  [[1,2],[1,2,3,4,5],[0,0,1,1001],Array(repeating:1,count:362)].allSatisfy{ raw in
+                    rejects{ _=try Proposal(operation:.completed,summary:"Result",ink:raw).stroke(in:windowImage,request:"draw") }
+                  },"no unsolicited, malformed or oversized drawings")
+        let hover=Proposal(operation:.hover,summary:"Tooltip",points:[250,25])
+        let chart=SceneState(app:"Edge",window:"example",controls:[
+            Control(id:1,role:"Edge canvas",label:"Chart",value:"",press:false,replace:false,edge:.canvas)],truncated:false)
+        let point=try hover.validate(in:chart,image:windowImage)!
+        let tip=Review(risk:try Policy.check(hover,point,in:chart),proposal:hover,item:point,scene:chart)
+        try check(EdgeKind.permits(tip,request:"悬停") && !EdgeKind.permits(tip,request:"read the chart") &&
+                  !EdgeKind.permits(tip,request:"不要悬停，只看图表") && !EdgeKind.permits(tip,request:"Don't hover") &&
+                  rejects{ _=try line.stroke(in:windowImage,request:"不用画线") } &&
+                  rejects{ _=try hover.validate(in:scene,image:windowImage) } &&
+                  rejects{ _=try line.validate(in:scene,image:windowImage) },"auto-hover requires a canvas and explicit intent")
         let click = Proposal(operation:.click,summary:"Test point",points:[250,500])
         let mouse = try click.validate(in:scene,image:windowImage)!
         let riskPointer = try Policy.check(click,mouse,in:scene)

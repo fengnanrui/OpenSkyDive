@@ -38,6 +38,11 @@ import AVFoundation
             }
         }
         do {
+            var gate=SpeechDucking()
+            guard !gate.process(power:0.1,seconds:0.04), !gate.process(power:0,seconds:0.04),
+                  gate.process(power:0.1,seconds:0.08),gate.process(power:0,seconds:0.2),
+                  !gate.process(power:0,seconds:0.13) else {throw Problem("Unexpected ducking envelope")}
+            print("PASS transient ignored, sustained signal ducked, quiet restored output")
             let file = try clip("correction")
             let edit = Session()
             edit.live = true
@@ -48,6 +53,7 @@ import AVFoundation
             try await feed("correction",partial,untilPartial:true)
             let words = chat.reply.trimmingCharacters(in:.whitespacesAndNewlines)
             chat.muteForTyping(edit)
+            guard !edit.nearSpeech else {throw Problem("Typing left the session waiting for speech")}
             guard !words.isEmpty, edit.draft == "Draft " + words, chat.audio == nil,
                   edit.phase == .ready, edit.calls == 0, edit.steps == 0 else { throw Problem("Partial edit lost or executed") }
             print("PASS typing takes over a partial synthesized utterance without submitting the draft")
@@ -73,7 +79,8 @@ import AVFoundation
             let frames = stream.outputFrames
             try await feed("correction",stream)
             print("Duplex",stream.outputFrames,"rendered frames, interruptions",stream.interrupted,"phase",session.phase,chat.reply,chat.issue)
-            guard stream.outputFrames > frames, stream.interrupted>0, session.steps == 2 else { throw Problem("No overlapping playback or approval bypass") }
+            guard stream.outputFrames > frames, stream.interrupted>0, stream.duckCount>0, !stream.ducked, session.steps == 2 else { throw Problem("No ducking, overlapping playback or approval bypass") }
+            print("PASS near-end speech ducked playback before interruption",stream.duckCount)
             session.approve(old.id,confirmed:true)
             try await wait("revised plan",seconds:30) { session.phase == .reviewing && session.review?.id != old.id }
             guard let changed = session.review, changed.proposal.text=="East", changed.risk == .consequential else { throw Problem("Wrong revised plan") }

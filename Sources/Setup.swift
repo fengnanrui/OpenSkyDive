@@ -50,6 +50,7 @@ struct Setup: View {
                         config.key = ""
                         config.allowPublicWeb = false
                         config.edgeSites = ""
+                        config.edgePictures=false
                         config.endpoint = endpoint
                     }))
                 }
@@ -58,6 +59,7 @@ struct Setup: View {
                     TextField("Model name", text: $config.model).onChange(of:config.model) { _,_ in
                         config.allowPublicWeb = false
                         config.edgeSites = ""
+                        config.edgePictures=false
                     }
                 }
                 GridRow {
@@ -84,7 +86,10 @@ struct Setup: View {
             }.textFieldStyle(.roundedBorder)
             TextField("Trusted Edge sites · https://example.org, https://example.com", text:$config.edgeSites)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Trusted Edge sites")
-            Text("Listed HTTPS sites allow this model to read Edge text, including signed-in content. Leave blank for review. Site access ends on quit. Keychain restores only the endpoint, model and key.")
+                .onChange(of:config.edgeSites) { _,_ in config.edgePictures=false }
+            Toggle("Also share requested Edge chart images on these sites",isOn:$config.edgePictures)
+                .disabled(config.trustedEdgeSites.isEmpty)
+            Text("Listed sites allow signed-in text. For embedded pages list both origins. Images can contain private data. Leave blank for review. Access ends on quit. Keychain only restores the API.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider()

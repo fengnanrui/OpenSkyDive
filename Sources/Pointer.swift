@@ -17,7 +17,7 @@ struct PointerPath {
             CGPoint(x:rect.minX + rect.width * CGFloat(raw[i])/1000,
                     y:rect.minY + rect.height * CGFloat(raw[i+1])/1000)
         }
-        guard result.allSatisfy({ rect.insetBy(dx:2,dy:2).contains($0) && $0.y >= rect.minY + 30 }),
+        guard result.allSatisfy({ rect.insetBy(dx:2,dy:2).contains($0) && (proposal.operation == .hover || $0.y >= rect.minY + 30) }),
               result.count == 1 || result[0] != result[1] else {
             throw Problem("Pointer paths must stay inside the window content, away from the title bar.")
         }
@@ -91,6 +91,7 @@ struct PointerPath {
     }
 
     func send(_ op: Operation, to destination: CGPoint? = nil, check: (CGPoint) throws -> Void) async throws {
+        guard [.click,.drag,.wheelDown,.wheelUp].contains(op) else {throw Problem("Unsupported mouse operation.")}
         let start = points[0]
         try check(start)
         if op == .wheelDown || op == .wheelUp {
@@ -132,7 +133,7 @@ struct PointerPath {
                 let t = CGFloat(i)/24
                 let p = CGPoint(x:start.x + (end.x-start.x)*t,y:start.y + (end.y-start.y)*t)
                 try check(p)
-                if destination != nil {
+                if op == .drag {
                     guard let cursor = CGEvent(source:nil)?.location, hypot(cursor.x-up.location.x,cursor.y-up.location.y) < 3 else {
                         throw Problem("Pointer moved during drag.")
                     }

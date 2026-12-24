@@ -300,11 +300,15 @@ extension SceneState {
 /// Only explicit, single-purpose instructions qualify for these local routes.
 enum ScreenCommand: Equatable {
     case note(String), clear, mark(String), scroll(Operation)
+    case pen, undoInk, finishInk
 
     static func read(_ request:String) -> Self? {
         let text = request.trimmingCharacters(in:.whitespacesAndNewlines)
             .replacingOccurrences(of:#"(?i)^(?:请(?:帮我)?|帮我|please )\s*"#,with:"",options:.regularExpression)
         let normalized = text.lowercased().trimmingCharacters(in:.punctuationCharacters)
+        if ["画笔","打开画笔","自由绘图","屏幕画笔","开始画画","屏幕绘图","draw on screen","open pen","free draw"].contains(normalized) {return .pen}
+        if ["撤销一笔","撤销上一步绘图","undo stroke"].contains(normalized) {return .undoInk}
+        if ["收起画笔","完成绘图","结束绘图","finish drawing"].contains(normalized) {return .finishInk}
         if ["清除标注","清除标记","清除便签","clear annotations","clear markings","clear note"].contains(normalized) {
             return .clear
         }

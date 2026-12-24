@@ -9,7 +9,11 @@ final class Highlight {
 
     func present(_ command:ScreenCommand, frame:CGRect?, target:Target?) -> Bool {
         switch command {
+        case .pen: return ScreenInk.shared.begin()
+        case .undoInk: ScreenInk.shared.undo(); return true
+        case .finishInk: ScreenInk.shared.finish(); return true
         case .clear:
+            ScreenInk.shared.clear()
             clear()
             note?.orderOut(nil)
             note = nil

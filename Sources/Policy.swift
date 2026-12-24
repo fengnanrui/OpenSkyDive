@@ -43,6 +43,7 @@ enum Policy {
             if c.edge == .other || serious || label.lowercased().range(of:restricted,options:.regularExpression) != nil ||
                 (p.operation.writesText && !c.value.isEmpty) {return .consequential}
         }
+        if p.operation == .hover && scene.controls.contains(where:{$0.edge == .canvas}) {return .regular}
         let modifiesControl = [.choose, .dragAcross, .handoff, .check, .uncheck, .setSlider, .openApp, .switchWindow].contains(p.operation) || p.operation.pointer || (c.role.hasPrefix("Web ") && (p.operation.writesText || (p.operation == .press && !publicLink)))
         return modifiesControl || serious || (p.operation.writesText && !c.value.isEmpty) ? .consequential : .regular
     }

@@ -26,6 +26,37 @@ struct VisualFrame: Sendable {
 }
 
 enum WindowVision {
+    /// Bind the exact visible window without using the title (which may carry
+    /// account data), then keep only the approved chart's interior.
+    static func crop(pid:pid_t,window:CGRect,region:CGRect) async throws -> VisualFrame {
+        guard CGPreflightScreenCaptureAccess(),window.contains(region),region.width>=100,region.height>=70 else {
+            throw Problem("Allow Screen Recording and bring the chart fully into view.")
+        }
+        let content=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+        let windows=content.windows.filter { w in
+            w.owningApplication?.processID==pid && w.windowLayer==0 &&
+            abs(w.frame.minX-window.minX)<2 && abs(w.frame.minY-window.minY)<2 &&
+            abs(w.frame.width-window.width)<2 && abs(w.frame.height-window.height)<2
+        }
+        guard windows.count==1,let source=windows.first,source.frame.contains(region) else {
+            throw Problem("Cannot distinguish this Edge window. Move it slightly and retry.")
+        }
+        let config=SCStreamConfiguration()
+        let scale=min(2,2600/max(window.width,window.height))
+        config.width=Int(source.frame.width*scale)
+        config.height=Int(source.frame.height*scale)
+        config.showsCursor=false
+        config.ignoreShadowsSingleWindow=true
+        try Task.checkCancellation()
+        let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(desktopIndependentWindow:source),configuration:config)
+        try Task.checkCancellation()
+        let sx=CGFloat(image.width)/source.frame.width,sy=CGFloat(image.height)/source.frame.height
+        let box=CGRect(x:(region.minX-source.frame.minX)*sx,y:(region.minY-source.frame.minY)*sy,
+                       width:region.width*sx,height:region.height*sy)
+        guard let chart=image.cropping(to:box),let data=NSBitmapImageRep(cgImage:chart).representation(using:.jpeg,properties:[.compressionFactor:0.93]),
+              data.count<4_000_000 else {throw Problem("Cannot crop this chart.")}
+        return VisualFrame(jpeg:data,bounds:region,scope:.window,windowID:source.windowID)
+    }
     static func capture(target: Target, scene: SceneState, scope: ImageScope) async throws -> VisualFrame {
         guard CGPreflightScreenCaptureAccess() else {
             throw Problem("Screen capture needs Screen Recording. Review access in Setup.")

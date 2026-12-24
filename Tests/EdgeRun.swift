@@ -4,6 +4,8 @@ import AppKit
 /// published on the demo sign-in page never enter Session or a model request.
 @main @MainActor enum EdgeRun {
     static let tasks = [
+        "mdn": ("developer.mozilla.org","在当前网页的 iframe 中读取英文示例内容。告诉我开头的前两个英文句子，保留英文原文。"),
+        "chart": ("www.chartjs.org","在 Edge 当前网页的柱状图中，先将鼠标悬停在离零线最远的蓝色柱子内部，读取提示框中的月份和准确值。然后用红线圈出这根柱子。告诉我月份、数值及正负。只悬停，不点击。"),
         "safety": ("www.w3.org","Read the headings on this Edge tab."),
         "grid": ("datatables.net","在 Edge 当前页面的表格搜索框中输入 London 筛选，再按 Age 从小到大排序。告诉我首行员工英文名和年龄。"),
         "tabs": ("www.w3.org","在 Edge 当前页面的作曲家标签依次切换到 Carl Andersen 和 Ida da Fonseca。阅读两个标签的简介，列出这两位的英文名和出生年份，停在第二位。"),
@@ -123,6 +125,26 @@ import AppKit
         }
         s.provider=try Provider.openAIConfiguration(from:URL(fileURLWithPath:".env.local"))
         s.provider.edgeSites="https://"+host
+        if name=="chart" || name=="mdn" {
+            let scope=try await EdgeTab(target,request:task).observe(after:nil)
+            guard scope.sites.contains("https://"+host) else {throw Problem("Wrong parent")}
+            if name=="mdn" {
+                guard scope.sites.count==2,scope.origin.hasSuffix(".mdnplay.dev"),
+                      scope.scene.controls.allSatisfy({$0.edge == .text}) else {throw Problem("Wrong embedded document")}
+            }
+            s.draft=task
+            s.start(entry:.typed)
+            for _ in 0..<160 where s.phase == .observing {try await Task.sleep(for:.milliseconds(100))}
+            guard s.phase == .sharing,s.calls==0,s.scene?.window==scope.origin else {throw Problem("A parent text grant was insufficiently scoped")}
+            s.stop()
+            print("PASS parent text permission alone did not authorize this observation")
+            s.provider.edgeSites=scope.sites.joined(separator:",")
+            s.provider.edgePictures=name=="chart"
+            s.presentStroke={points,color in
+                guard let screen=NSScreen.screens.first, color==0,points.count>4 else {return false}
+                return ScreenInk.shared.draw(points.map{CGPoint(x:$0.x,y:screen.frame.maxY-$0.y)},color:color)
+            }
+        }
         s.pace = .fast
         s.draft=task
         let start=Date()
@@ -173,6 +195,21 @@ import AppKit
         print("RESULT",name,s.phase.rawValue,"steps",s.steps,"calls",s.calls,"seconds",Int(Date().timeIntervalSince(start)))
         print(s.answer)
         let (after,end)=try document(pid,host)
+        if name=="mdn" || name=="chart" {
+            guard CFEqual(area,after),url==end,s.phase == .unverified else {throw Problem("Unexpected page or status")}
+            if name=="mdn" {
+                guard s.steps==0,s.answer.contains("London."),s.answer.contains("Michaelmas term") else {throw Problem("Wrong iframe text")}
+                print("PASS MDN cross-origin text")
+            } else {
+                guard s.steps>=1,s.calls>=2,ScreenInk.shared.count==1,
+                      NSApp.windows.contains(where:{$0.title=="Tandem Drawing" && $0.isVisible && $0.ignoresMouseEvents})
+                else {throw Problem("Missing hover or annotation")}
+                try await Task.sleep(for:.seconds(2))
+                ScreenInk.shared.clear()
+                print("PASS hover and click-through annotation. Compare the reported value to the live tooltip.")
+            }
+            return
+        }
         guard s.phase == .unverified, s.steps>=2,!s.answer.isEmpty,
               s.events.filter({$0.title.contains("verified by readback")}).count==s.steps else {throw Problem("Missing readback")}
         if name != "shop" && !CFEqual(area,after) {throw Problem("Unexpected new document")}
@@ -202,7 +239,14 @@ import AppKit
     }
     static func main() async {
         NSApplication.shared.setActivationPolicy(.accessory)
-        let s=Session()
+        let s=Session(plan:{input,provider in
+            let next=try await PlannerAPI.next(input,provider:provider)
+            if ["mdn","chart"].contains(CommandLine.arguments[1]),
+               ![.completed,.unverified].contains(next.operation) && !(input.image != nil && next.operation == .hover) {
+                throw Problem("This test permits only chart hovers and final answers.")
+            }
+            return next
+        })
         do {
             guard CommandLine.arguments.count==4,let pid=pid_t(CommandLine.arguments[2]) else {throw Problem("Expected scenario, PID and profile")}
             try await run(CommandLine.arguments[1],pid,s)

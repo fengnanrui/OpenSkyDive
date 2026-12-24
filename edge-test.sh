@@ -7,10 +7,12 @@ case "${1:-}" in
     grid|pages) url=https://datatables.net/examples/core/basic_init/zero_configuration.html ;;
     tabs|safety) url=https://www.w3.org/WAI/ARIA/apg/patterns/tabs/examples/tabs-automatic/ ;;
     shop) url=https://www.saucedemo.com/ ;;
-    *) echo 'Usage: ./edge-test.sh grid | pages | tabs | shop | safety'; exit 2 ;;
+    mdn) url=https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/color ;;
+    chart) url=https://www.chartjs.org/docs/latest/samples/bar/vertical.html ;;
+    *) echo 'Usage: ./edge-test.sh grid | pages | tabs | shop | safety | mdn | chart'; exit 2 ;;
 esac
 mkdir -p .build/v7
-swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Edge,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/EdgeRun.swift -o .build/v7/EdgeRun
+swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{ScreenInk,Model,Desktop,Edge,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/EdgeRun.swift -o .build/v7/EdgeRun
 profile="$(mktemp -d "$PWD/.build/v7/edge-XXXXXXXX")"
 "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --user-data-dir="$profile" --no-first-run --no-default-browser-check --disable-sync --disable-background-networking "$url" >"$profile/launch.log" 2>&1 &
 pid=$!

@@ -76,9 +76,8 @@ final class Session: ObservableObject {
     var usingEdge:Bool { edge != nil || edgeStart != nil }
     private var edgeOrigin:String?
     private var edgeSingleShare = false
-    var supportsLiveTalk:Bool {
-        provider.local || usingEdge || (!phase.active && !provider.trustedEdgeSites.isEmpty)
-    }
+    var nearSpeech=false
+    var supportsLiveTalk:Bool { live && !browser.manual }
     var isolatedResearch = false
     var browser: WebDesk { researching ? researchBrowser : workspaceBrowser }
     @Published private(set) var dropPair: DropPair?
@@ -103,6 +102,7 @@ final class Session: ObservableObject {
     private var activity: DesktopActivity?
     var foreground: Target?
     var presentCue: ((ScreenCommand, CGRect?, Target?) -> Bool)?
+    var presentStroke: (([CGPoint],Int)->Bool)?
     private var screenCommand: ScreenCommand?
     var startingFromRequest: Bool { live && !webMode && target == nil && !navigate }
     @Published private(set) var reviewFrame: VisualFrame?
@@ -165,6 +165,7 @@ final class Session: ObservableObject {
         }
         automatic = continueLocal && connection.local && authorizedWindow != nil
         request = revised
+        userIntent += "\n"+update
         question = ""
         goalPlan = nil
         log("bubble.left","You · correction",update)
@@ -195,8 +196,11 @@ final class Session: ObservableObject {
     private let plan: Plan
     private var task: Task<Void, Never>?
     private var run = UUID()
+    var taskID:UUID {run}
     private(set) var revision = UUID()
     private var request = ""
+    // Model questions are context for the planner, never a user grant.
+    private var userIntent = ""
 
     private var practice: PracticePlanner?
     private var selected: Target? { activeTarget }
@@ -235,6 +239,7 @@ final class Session: ObservableObject {
         clearLog()
         run = UUID()
         request = command
+        userIntent = command
         // Only the compact command bar supplies an immediate user intent.
         // Explicit workspace selection, demo and web keep their review flow.
         self.entry = startingFromRequest && destinations.isEmpty ? entry : .workspace
@@ -265,7 +270,7 @@ final class Session: ObservableObject {
                             throw Problem("Bring the Edge tab to the front, then call Tandem again.")
                         }
                         edgeTarget=foreground
-                        edge=EdgeTab(foreground)
+                        edge=EdgeTab(foreground,request:command)
                     }
                     log("globe","Microsoft Edge · " + connection.display,address?.absoluteString ?? "Current tab")
                 } else if isolatedResearch, self.entry != .workspace, !workspaceBrowser.manual, let url = PublicWebTask.start(command) {
@@ -282,7 +287,7 @@ final class Session: ObservableObject {
                     if startingFromRequest, let local = ScreenCommand.read(command), let presentCue {
                         if !local.usesWindow {
                             guard presentCue(local,nil,nil) else { throw Problem("No available display.") }
-                            log("pin",local == .clear ? "Annotations cleared" : "Note pinned on screen")
+                            log("pencil.tip",local == .clear ? "Annotations cleared" : local == .pen ? "Draw on screen · Esc to finish" : "Screen annotation updated")
                             draft = ""
                             finish(.finished)
                             return
@@ -471,7 +476,9 @@ final class Session: ObservableObject {
             return
         }
         if continuous {
-            guard (canContinueLocally || researching || usingEdge), omitted.isEmpty, !pointer, !includePixels else {
+            let canvas = usingEdge && includePixels && pixels != nil && scene.controls.first?.edge == .canvas
+            guard (canContinueLocally || researching || usingEdge), omitted.isEmpty,
+                  canvas || (!pointer && !includePixels) else {
                 visionError = "Continuous mode needs a local observation, an Edge tab or an isolated public page."
                 return
             }
@@ -539,7 +546,7 @@ final class Session: ObservableObject {
             activity=DesktopActivity()
             // A deliberate resume can reuse the configured site grant. The
             // driver still validates the pinned tab before returning any text.
-            if !edgeSingleShare, let edgeOrigin,connection.local || connection.trustedEdgeSites.contains(edgeOrigin) || authorizedWindow==edgeOrigin {
+            if !edgeSingleShare, let edgeOrigin,connection.local || authorizedWindow==edgeOrigin {
                 automatic=true
                 authorizedWindow=edgeOrigin
             }
@@ -616,6 +623,7 @@ final class Session: ObservableObject {
         stage = 0
         practice = nil
         request = ""
+        userIntent = ""
         timer?.cancel()
         timer = nil
         idleAfterApply = nil
@@ -727,7 +735,7 @@ final class Session: ObservableObject {
                     try Task.checkCancellation()
                     edgeStart=nil
                     edgeTarget=target
-                    edge=EdgeTab(target,startingURL:address)
+                    edge=EdgeTab(target,startingURL:address,request:request)
                     phase = .observing
                 }
                 if entry != .workspace, chooseFirstApp, directOpen == nil, approved == nil,
@@ -772,6 +780,17 @@ final class Session: ObservableObject {
                         log("arrow.right","Drag dispatched · inspect the destination",pair.window.name)
                         finish(.unverified)
                         return
+                    } else if let edge,change.operation.pointer {
+                        guard let approvedFrame else {throw Problem("No chart is bound to this action.")}
+                        try await edge.gesture(approved,picture:approvedFrame,activity:activity)
+                        activity=DesktopActivity()
+                        if change.operation != .hover {
+                            steps+=1
+                            log("eye","Gesture sent · check the chart before continuing")
+                            if idleAfterApply != nil { settleInterruption(); return }
+                            finish(.unverified)
+                            return
+                        }
                     } else if let edge {
                         try await edge.apply(approved,activity:activity)
                     } else if webRun {
@@ -843,8 +862,19 @@ final class Session: ObservableObject {
                         edgeReceipt=observation.verified
                         edgeOrigin=observation.origin
                         snapshot=observation.scene
+                        let chart=snapshot.controls.first?.edge == .canvas
+                        if chart {
+                            let crop=try await edge.picture()
+                            try Task.checkCancellation()
+                            guard activity?.changed != true else {throw EdgeInterruption()}
+                            if let pending=runtime.pending,pending.proposal.operation == .hover {
+                                try PointerPath(pending.proposal,frame:crop).requirePosition()
+                                edgeReceipt=true
+                            }
+                            pixels=crop
+                        }
                         if calls==0 && steps==0 && entry != .workspace &&
-                            (connection.local || connection.trustedEdgeSites.contains(observation.origin)) {
+                            (connection.local || (observation.sites.isSubset(of:connection.trustedEdgeSites) && (!chart || connection.edgePictures))) {
                             automatic=true
                             authorizedWindow=snapshot.window
                         }
@@ -951,7 +981,7 @@ final class Session: ObservableObject {
                     }
                     if automatic {
                         try Task.checkCancellation()
-                        proceed(using:snapshot)
+                        proceed(using:snapshot,image:pixels,pointer:usingEdge && pixels != nil && !connection.local)
                         return
                     }
                     if selected != nil || navigationRun || webRun || usingEdge {
@@ -1013,6 +1043,18 @@ final class Session: ObservableObject {
                 }
                 try Task.checkCancellation()
                 guard let item = try proposal.validate(in: snapshot,next:nextTarget,image:pointer ? image : nil) else {
+                    if proposal.ink != nil {
+                        guard let edge,let image,snapshot.controls.first?.edge == .canvas,let presentStroke else {
+                            throw Problem("No chart available for the requested drawing.")
+                        }
+                        let fresh=try await edge.picture()
+                        try Task.checkCancellation()
+                        guard fresh.windowID==image.windowID,fresh.bounds==image.bounds,fresh.jpeg==image.jpeg,
+                              activity?.changed != true else {throw Problem("The chart changed before drawing.")}
+                        let (points,color)=try proposal.stroke(in:image,request:userIntent)
+                        guard presentStroke(points,color) else { throw Problem("Cannot display this annotation.") }
+                        log("pencil.tip","Chart annotated on screen")
+                    }
                     log("text.bubble", practice != nil ? "Checked the note" : "Model response", proposal.summary)
                     if practice == nil && proposal.operation == .needsInput {
                         question = proposal.summary
@@ -1034,13 +1076,19 @@ final class Session: ObservableObject {
                     return
                 }
                 let decision = try runtime.review(proposal,item:item,scene:snapshot,live:practice == nil)
-                if automatic && (usingEdge ? EdgeKind.permits(decision,request:request) : Policy.automatic(decision,web:webRun)) {
+                if automatic && (usingEdge ? EdgeKind.permits(decision,request:userIntent) : Policy.automatic(decision,web:webRun)) {
                     log("forward","Auto · " + decision.label,proposal.summary)
                     if usingEdge, let frame=item.frame,item.reveal != true,let edgeTarget {
                         _ = presentCue?(.mark(item.label),frame,edgeTarget)
                     }
                     try await Task.sleep(for:pace.delay)
+                    // Give an interruption time to reach SpeechAnalyzer. Sound
+                    // alone never authorizes an action or changes the request.
+                    for _ in 0..<20 where nearSpeech {
+                        try await Task.sleep(for:.milliseconds(50))
+                    }
                     try Task.checkCancellation()
+                    if nearSpeech { pause();return }
                     if !webRun && !usingEdge && [CGEventType.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel,.mouseMoved].contains(where:{
                         CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0) < 0.6
                     }) {
@@ -1048,6 +1096,7 @@ final class Session: ObservableObject {
                         pause()
                         return
                     }
+                    if proposal.operation == .hover {reviewFrame=image}
                     proceed(applying:decision)
                     return
                 }
