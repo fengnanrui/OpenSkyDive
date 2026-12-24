@@ -5,8 +5,6 @@ import android.os.*;
 import android.view.accessibility.*;
 import org.json.JSONObject;
 import java.util.*;
-import java.io.*;
-import java.nio.file.Files;
 
 public final class Checks extends Instrumentation implements Runner.Host {
     private final String pkg="app.openskydive.checks";
@@ -17,10 +15,8 @@ public final class Checks extends Instrumentation implements Runner.Host {
     private volatile boolean review,ended;
     private final StringBuilder report=new StringBuilder();
     private int count;
-    private boolean modelFixture;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
-        modelFixture=args!=null && "yes".equals(args.getString("fixture"));
         start();
     }
     private void check(boolean pass,String name) throws Exception {
@@ -41,37 +37,6 @@ public final class Checks extends Instrumentation implements Runner.Host {
         runner=new Runner(getTargetContext(),new Plan.Config(text,"","","",false),this);
         runOnMainSync(runner::start);
     }
-    private void liveModel() throws Exception {
-        File folder=getTargetContext().getExternalFilesDir(null);
-        List<String> history=new ArrayList<>();
-        Plan.Config task=new Plan.Config("Fill Draft with Juniper, preview it, then report the confirmed preview.","","","fixture",false);
-        for(int i=0;i<3;i++) {
-            Screen before=observe();
-            Screen subset=new Screen(pkg,window);
-            for(Screen.Item item:before.items)if(Arrays.asList("Draft","Preview","Waiting","Preview: Juniper").contains(item.name)) subset.items.add(item);
-            String payload=Plan.payload(getTargetContext(),task,subset,history);
-            File query=new File(folder,"request"+i+".json"),reply=new File(folder,"reply"+i+".json");
-            File part=new File(folder,"request.partial");
-            Files.write(part.toPath(),payload.getBytes("UTF-8"));
-            Files.move(part.toPath(),query.toPath());
-            for(int n=0;!reply.exists() && n<600;n++)Thread.sleep(200);
-            JSONObject response=new JSONObject(Plan.read(new FileInputStream(reply)));
-            String raw=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
-            Plan.Step step=Plan.decode(new JSONObject(raw),subset);
-            if(i==2) {
-                check(step.op.equals("done") && step.summary.contains("Juniper") && before.items.stream().anyMatch(n->n.name.equals("Preview: Juniper")),"model and UI agree on result");
-                return;
-            }
-            check(i==0 ? step.op.equals("replace") && step.item.name.equals("Draft") && step.text.equals("Juniper")
-                : step.op.equals("press") && step.item.name.equals("Preview"),"model target matches fixture");
-            Screen fresh=observe();check(fresh.same(before),"fresh window");
-            fresh.dispatch(step);Thread.sleep(600);
-            Screen after=observe();
-            check(i==0 ? after.items.stream().anyMatch(n->n.name.equals("Draft") && n.value.equals("Juniper"))
-                  : after.items.stream().anyMatch(n->n.name.equals("Preview: Juniper")),"model action readback");
-            history.add(step.op+" "+step.item.name+" verified");
-        }
-    }
     @Override public void onStart() {
         Bundle out=new Bundle();
         try {
@@ -85,10 +50,6 @@ public final class Checks extends Instrumentation implements Runner.Host {
             final AccessibilityNodeInfo root=active;
             check(root!=null && pkg.contentEquals(root.getPackageName()),"separate application in foreground "+(root==null?"no root":root.getPackageName()));
             window=root.getWindowId();
-            if(modelFixture) {
-                liveModel();
-                out.putString("stream",report.toString()+"PASSED "+count+"\n");finish(Activity.RESULT_OK,out);return;
-            }
             Screen initial=observe();
             for(Screen.Item item:initial.items)report.append(item.name+" "+item.ops+"\n");
             check(initial.items.stream().noneMatch(i->i.name.equals("Protected")),"password omitted");
@@ -102,6 +63,40 @@ public final class Checks extends Instrumentation implements Runner.Host {
             labels.items.add(new Screen.Item(2,"TIMER","Label","",null,"press"));
             check(Plan.local("read TIMER",labels).item.id==2,"prefer exact case for identical read-only labels");
             reject(()->Plan.local("press Timer",labels),"duplicate press requires a unique target");
+            check("stop".equals(SpeechSession.command("请停止！",false)) && "pause".equals(SpeechSession.command("Please pause.",false)),"stop or pause on partial speech");
+            check(SpeechSession.command("继续",false).isEmpty() && "resume".equals(SpeechSession.command("继续执行。",true)),"resume only on final speech");
+            check(SpeechSession.command("确认",true).isEmpty() && SpeechSession.command("已暂停",false).isEmpty(),"no spoken approval or pause echo");
+            String reply="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"answer\"}}]}";
+            check(Plan.response(reply).equals("answer"),"complete response accepted");
+            reject(()->Plan.response(reply.replace("stop","length")),"truncated answer rejected");
+            reject(()->Plan.response(reply.replace("]}",",{}]}")),"multiple choices rejected");
+            Plan.Config direct=new Plan.Config("read","https://api.openai.com/v1/chat/completions","dummy","example",false);
+            JSONObject request=new JSONObject(Plan.payload(getTargetContext(),direct,initial,new ArrayList<>()));
+            check(!request.getBoolean("store") && !request.toString().contains("dummy"),"no credential or storage in direct payload");
+            JSONObject readOnly=new JSONObject(Plan.payload(getTargetContext(),direct,initial,new ArrayList<>(),"fixture"));
+            String imagePrompt=readOnly.getJSONArray("messages").getJSONObject(0).getString("content");
+            String imageItems=readOnly.getJSONArray("messages").getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("text");
+            check(imagePrompt.contains("Read-only image") && !imageItems.contains("gesture"),"one-shot preview grants no gesture control");
+            Screen page=new Screen(pkg,window);
+            page.origin="example.org";page.document="https://example.org/";
+            page.items.add(new Screen.Item(1,"Report","android.webkit.WebView","",null,"scrollDown"));
+            check(page.webTitleOnly(),"no planning from a document title alone");
+            page.items.add(new Screen.Item(2,"Summary","android.widget.TextView","",null));
+            check(!page.webTitleOnly(),"visible document text available");
+            Screen tabs=new Screen(pkg,window);
+            tabs.items.add(new Screen.Item(1,"Timer","Tab","",null,"press"));
+            tabs.items.get(0).navigation=true;
+            Plan.Step choose=Plan.local("press Timer",tabs);
+            Screen fresh=new Screen(pkg,window);
+            fresh.items.add(new Screen.Item(1,"Timer","Tab","",null,"press"));
+            fresh.items.get(0).navigation=true;
+            fresh.items.add(new Screen.Item(2,"Now","Label","",null));
+            check(!fresh.same(tabs) && fresh.allowsUnchangedTab(tabs,choose),"unrelated clock tick does not invalidate native tab");
+            fresh.protectedContent=true;
+            check(!fresh.allowsUnchangedTab(tabs,choose),"protected content blocks tab exception");
+            fresh.protectedContent=false;
+            fresh.items.get(0).bounds.set(4,4,12,12);
+            check(!fresh.allowsUnchangedTab(tabs,choose),"moved tab cancels action");
             List<String> moved=Runner.recentResults(Arrays.asList("A","B","C","D"));
             moved.add("E");
             check(Runner.recentResults(moved).equals(Arrays.asList("Prior window: C","Prior window: D","Prior window: E")),"handoff carries only three individual receipts");

@@ -38,6 +38,12 @@ import AVFoundation
             }
         }
         do {
+            guard Duplex.isEcho("select west",of:"Please select West."),
+                  Duplex.isEcho("请核对",of:"请核对这一步。"),
+                  !Duplex.isEcho("choose east",of:"Choose West."),
+                  !Duplex.isEcho("请停止！",of:"请停止。"),
+                  !Duplex.isEcho("pause",of:"Please pause.") else {throw Problem("Echo filter interrupted a control")}
+            print("PASS own speech filtered, corrections and stop remain available")
             var gate=SpeechDucking()
             guard !gate.process(power:0.1,seconds:0.04), !gate.process(power:0,seconds:0.04),
                   gate.process(power:0.1,seconds:0.08),gate.process(power:0,seconds:0.2),

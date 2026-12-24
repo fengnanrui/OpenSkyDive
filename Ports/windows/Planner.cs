@@ -17,10 +17,11 @@ namespace OpenSkyDive {
         public string[] actions;
         public bool empty;
         internal string identity, value;
+        internal double? scrollPosition;
         internal bool safePress, nativeTab;
         internal System.Windows.Automation.AutomationElement element;
         internal bool Same(Node n) {
-            return n != null && id == n.id && identity == n.identity && name == n.name &&
+            return n != null && id == n.id && identity == n.identity && name == n.name && scrollPosition==n.scrollPosition &&
                 role == n.role && value == n.value && safePress==n.safePress && nativeTab==n.nativeTab && actions.SequenceEqual(n.actions);
         }
     }
@@ -76,10 +77,17 @@ namespace OpenSkyDive {
             var item=op=="read"?matches.OrderByDescending(n=>n.name==label).First():matches.Single();
             return Decode(Json().Serialize(new { operation=op,target=item.id,text=m.Groups[3].Value,summary="Local" }),nodes);
         }
-        internal static string Payload(string model,string task,List<Node> nodes,List<string> receipts,string jpeg=null) {
+        internal static string PageTitle(List<Node> nodes) {
+            var page=nodes.FirstOrDefault(n=>n.role=="ControlType.Document");
+            return page==null?"":page.name;
+        }
+        internal static string Payload(string model,string task,List<Node> nodes,List<string> receipts,string jpeg=null,Uri destination=null) {
             string prompt;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("instructions"))
             using(var reader=new StreamReader(stream)) prompt=reader.ReadToEnd();
+            if(PageTitle(nodes)!="")prompt+="\nOnly the current viewport is listed. When looking for an item within a section, "+
+                "scroll the document to inspect more of the list before opening a differently named section. "+
+                "Check page transitions in history. Avoid returning to the page you just left unless the task requires it.";
             var json=Json();
             var recent=receipts.Skip(Math.Max(0,receipts.Count-12)).ToList();
             if(receipts.Count>12)recent.Insert(0,(receipts.Count-12)+" earlier steps omitted. Verify current state.");
@@ -89,8 +97,11 @@ namespace OpenSkyDive {
             object body=observed;
             if(jpeg!=null)body=new object[]{new {type="text",text=observed},
                 new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+jpeg}}};
-            return json.Serialize(new {model=model,messages=new object[]{
-                new{role="system",content=prompt}, new{role="user",content=body}}});
+            var request=new Dictionary<string,object>{
+                {"model",model},{"messages",new object[]{
+                    new{role="system",content=prompt}, new{role="user",content=body}}}};
+            if(destination!=null && destination.Host=="api.openai.com")request["store"]=false;
+            return json.Serialize(request);
         }
         internal static Uri Endpoint(string url) {
             var uri=new Uri(url,UriKind.Absolute);
@@ -100,18 +111,23 @@ namespace OpenSkyDive {
         }
         internal static Step Response(string body,List<Node> nodes,bool visual=false) {
             var obj=(Dictionary<string,object>)Json().DeserializeObject(body);
-            var choice=(Dictionary<string,object>)((object[])obj["choices"])[0];
+            var choice=(Dictionary<string,object>)((object[])obj["choices"]).Single();
+            if(choice.ContainsKey("finish_reason") && !Object.Equals(choice["finish_reason"],"stop"))throw new InvalidDataException();
             return Decode((string)((Dictionary<string,object>)choice["message"])["content"],nodes,visual);
         }
         internal static async Task<Step> Next(Uri endpoint,string key,string model,string task,List<Node> nodes,List<string> receipts,CancellationToken token,string jpeg=null) {
+            // The standalone framework compiler still targets a legacy CLR
+            // compatibility profile. Opt into TLS 1.2 for this process only.
+            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             var req=(HttpWebRequest)WebRequest.Create(endpoint);
             req.AllowAutoRedirect=false;
+            req.ServicePoint.Expect100Continue=false;
             req.Method="POST"; req.ContentType="application/json";
             req.Headers[HttpRequestHeader.Authorization]="Bearer "+key;
-            byte[] data=Encoding.UTF8.GetBytes(Payload(model,task,nodes,receipts,jpeg));
+            byte[] data=Encoding.UTF8.GetBytes(Payload(model,task,nodes,receipts,jpeg,endpoint));
             req.ContentLength=data.Length;
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
-                timeout.CancelAfter(45000);
+                timeout.CancelAfter(75000);
                 using(timeout.Token.Register(req.Abort)) {
                     using(var sink=await req.GetRequestStreamAsync()) await sink.WriteAsync(data,0,data.Length,timeout.Token);
                     using(var reply=(HttpWebResponse)await req.GetResponseAsync())

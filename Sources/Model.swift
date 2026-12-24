@@ -376,6 +376,14 @@ enum PlannerAPI {
         struct Choice: Decodable {
             struct Message: Decodable { let content: String }
             let message: Message
+            private enum CodingKeys: String, CodingKey { case message, finish_reason }
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy:CodingKeys.self)
+                if fields.contains(.finish_reason), try fields.decode(String.self,forKey:.finish_reason) != "stop" {
+                    throw Problem("Incomplete model response. Nothing dispatched.")
+                }
+                message = try fields.decode(Message.self,forKey:.message)
+            }
         }
         let choices: [Choice]
     }
@@ -411,10 +419,12 @@ enum PlannerAPI {
             userContent = [["type":"text","text":content],
                            ["type":"image_url","image_url":["url":"data:image/jpeg;base64," + frame.jpeg.base64EncodedString()]]] as [[String:Any]]
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
+        var body: [String:Any] = [
             "model": provider.model,
             "messages": [["role": "system", "content": instructions], ["role": "user", "content": userContent]]
-        ])
+        ]
+        if request.url?.host?.lowercased()=="api.openai.com" { body["store"]=false }
+        request.httpBody = try JSONSerialization.data(withJSONObject:body)
         return request
     }
 
@@ -437,7 +447,8 @@ enum PlannerAPI {
             return action
         }
         guard data.count <= 128_000,
-              let content = try? JSONDecoder().decode(Response.self, from: data).choices.first?.message.content,
+              let choices = try? JSONDecoder().decode(Response.self, from: data).choices, choices.count == 1,
+              let content = choices.first?.message.content,
               let proposal = try? JSONDecoder().decode(Proposal.self, from: Data(content.utf8)) else {
             throw Problem("Expected a single JSON action from the model. Check Chat Completions compatibility.")
         }

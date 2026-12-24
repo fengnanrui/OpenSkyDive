@@ -428,6 +428,7 @@ enum PublicWebTask {
         parentURL = url
         var controls = [Control]()
         fingerprints.removeAll()
+        var links = Set<String>()
         for json in rows {
             let row = try JSONDecoder().decode(Row.self,from:Data(json.utf8))
             guard !Policy.sensitive(row.label+" "+row.value), !row.label.isEmpty,
@@ -436,6 +437,11 @@ enum PublicWebTask {
                 guard let href = row.href, let next = PublicWebTask.destination(href),
                       next != url, Self.site(next) == origin else { continue }
             }
+            // Repeated navigation links often share a label and destination.
+            // Present the first occurrence only. Its original node ID and
+            // complete fingerprint remain mandatory at dispatch.
+            if !researching, row.role == "link", let href = row.href,
+               !links.insert(row.label + "\u{0}" + href).inserted { continue }
             let context = row.context.flatMap { researching && row.role != "details" && !$0.isEmpty && !Policy.sensitive($0) ? $0 : nil }
             fingerprints[row.id] = json
             if identities[row.id] == nil { identities[row.id] = UUID() }
@@ -564,7 +570,9 @@ enum PublicWebTask {
           if (el.closest('form,input,textarea,select,button,[contenteditable],[role=button]'))continue;
           if (!price && !el.matches('a[href],details,h1,h2,h3,h4,h5,h6,p,dt,dd,blockquote,cite,figcaption,time,li,code,tr,[role=row],[role=heading],[role=status],span,small'))continue;
           if (el.matches('li,p,span,small,code,blockquote') && (el.childElementCount || el.closest('a,summary,tr,[role=row],h1,h2,h3,h4,h5,h6')))continue;
-        } else if(!price && !el.matches('button,a[href],input,textarea,select,details,h1,h2,h3,output,[role=button],[role=status],[role=heading],th,td')) continue;
+        } else if(!price && !el.matches('button,a[href],input,textarea,select,details,h1,h2,h3,output,[role=button],[role=status],[role=heading],th,td,article p,main p,article li,main li')) continue;
+        if(!research && el.matches('li,p') && (el.closest('form,nav,[contenteditable],a,button,[role=button]') ||
+          el.querySelector('a,button,input,select,textarea,li,p,[contenteditable],[role=button],[role=textbox],[aria-hidden=true]')))continue;
         if(el.matches(':disabled,[aria-disabled=true]') || el.closest('[inert],[hidden],[aria-hidden=true]') ||
           !el.getClientRects().length || (el.checkVisibility ? !el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) :
           (getComputedStyle(el).visibility!=='visible'||getComputedStyle(el).opacity==='0'))) continue;
@@ -605,6 +613,19 @@ enum PublicWebTask {
           role='field';value=el.value;
         }
         label ||= clean(node.innerText);
+        if(!research && role==='link' && label && !el.search && !el.hash) {
+          // Dashboards frequently repeat the same destination in different
+          // panels. Keep the visible section heading in the reviewed label
+          // and the execution fingerprint. Unresolved duplicates still stop.
+          for(let parent=el.parentElement;parent && parent!==document.body;parent=parent.parentElement){
+            const heading=parent.querySelector(':scope > h2,:scope > h3,:scope > header h2,:scope > header h3');
+            if(!heading || heading.contains(el) || !heading.getClientRects().length)continue;
+            const section=clean(heading.innerText);
+            if(section && section!==label && section.length<=48 && (section+label).length<=114) label+=' · '+section;
+            break;
+          }
+        }
+        if(!research && role==='text' && el.matches('p,li') && label.length>120)continue;
         if(price && role==='text'){const owner=itemName(el);if(owner){value=label;label=owner+' price'}}
         if(research && role==='text' && label.length>360){label=label.slice(0,357)+'…';partial=true}
         if(!label||label.length>(research?360:120)||value.length>400||options?.some(s=>s.length>90))continue;

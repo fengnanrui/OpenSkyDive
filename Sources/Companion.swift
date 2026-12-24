@@ -326,7 +326,7 @@ private final class ReplyPanel: NSPanel {
     }
 
     static func isStop(_ text:String) -> Bool {
-        let normalized = normalized(text)
+        let normalized = normalized(text).replacingOccurrences(of:"^(请|麻烦)\\s*",with:"",options:.regularExpression)
         let stops = ["停","停下","停止","停一下","别动","取消","结束任务","停止操作","算了","别做了","停停停",
                      "stop","stop now","stop it","cancel","cancel that","never mind","abort"]
         let words = normalized.split(separator:" ").map(String.init).filter { !["please","请","openskydive"].contains($0) }
@@ -375,7 +375,7 @@ private final class ReplyPanel: NSPanel {
             return
         }
         if Self.isStop(words) { ScreenInk.shared.finish(); session.stop(); close(); return }
-        if ["pause","wait","暂停","等等","等一下"].contains(command) { progress(session); return }
+        if ["pause","wait","please pause","暂停","请暂停","等等","等一下"].contains(command) { progress(session); return }
         if ["yes","ok","approve","确认","同意","好","确定","执行"].contains(command) {
             issue = "Voice cannot approve a pending action."
             return

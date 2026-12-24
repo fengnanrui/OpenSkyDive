@@ -127,6 +127,19 @@ import WebKit
             print("PASS 45s timeout, resume preserved progress, fresh preview, no action replay")
             s.stop()
             try await checkSelection(s.browser)
+            s.browser.view.loadHTMLString("""
+                <main><p>Report is ready</p><ul><li>Twenty units</li></ul>
+                <p><span contenteditable>Unsent draft</span></p>
+                <nav><p>Link menu</p></nav><form><p>Form instructions</p></form>
+                <p><span aria-hidden=true>Hidden note</span></p></main>
+                """,baseURL:nil)
+            try await Task.sleep(for:.milliseconds(400))
+            let report = try await s.browser.observe()
+            let text = Set(report.controls.map { $0.label })
+            guard text.contains("Report is ready"), text.contains("Twenty units"),
+                  text.isDisjoint(with:["Unsent draft","Link menu","Form instructions","Hidden note"])
+              else { throw Problem("Unexpected article text") }
+            print("PASS article text excludes navigation, forms, editable and hidden content")
         } catch {
             print("FAIL",error)
             for e in s.events { print(e.title,e.detail) }

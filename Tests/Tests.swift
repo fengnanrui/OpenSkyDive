@@ -393,6 +393,18 @@ struct Tests {
         let response = #"{"choices":[{"message":{"content":"{\"operation\":\"press\",\"target\":2,\"summary\":\"Next\"}"}}]}"#
         let parsed = try PlannerAPI.decode(Data(response.utf8))
         try check(parsed.operation == .press && parsed.target == 2, "Chat Completions response decoded")
+        let finished = response.replacingOccurrences(of: "\"message\"",with:"\"finish_reason\":\"stop\",\"message\"")
+        let complete = try PlannerAPI.decode(Data(finished.utf8))
+        try check(complete.target == 2,"complete stop decision accepted")
+        for invalid in [finished.replacingOccurrences(of:"\"stop\"",with:"null"),
+                        finished.replacingOccurrences(of:"\"stop\"",with:"\"length\""),
+                        finished.replacingOccurrences(of:"]}",with:",{}]}")] {
+            try check(rejects { _ = try PlannerAPI.decode(Data(invalid.utf8)) }, "incomplete or multiple Chat choices blocked")
+        }
+        let chat = Provider(endpoint:"https://api.openai.com/v1/chat/completions",model:"example",key:"synthetic-test")
+        let official = try PlannerAPI.request(for:input,provider:chat)
+        let chatBody = try JSONSerialization.jsonObject(with:official.httpBody!) as? [String:Any]
+        try check((chatBody?["store"] as? Bool) == false && !body.contains("\"store\""), "storage flag only for official Chat endpoint")
         try check(rejects { _ = try PlannerAPI.decode(Data(response.replacingOccurrences(of: "press", with: "shell").utf8)) },
                   "unknown operation blocked")
         try check(rejects { _ = try PlannerAPI.decode(Data("bad".utf8)) }, "malformed provider reply blocked")

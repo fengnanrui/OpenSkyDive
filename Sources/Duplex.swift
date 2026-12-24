@@ -130,6 +130,19 @@ struct VoiceInput {
     private(set) var speaking = false
     private var queued = 0
     private var synthesized = false
+    private var spokenCue = ""
+    private var echoUntil = ContinuousClock.now
+    // Hardware voice processing can still leak the assistant's own words.
+    // Only suppress a literal fragment of our current or just-finished cue.
+    // A stop or pause always takes precedence over echo filtering.
+    static func isEcho(_ words:String, of cue:String) -> Bool {
+        let phrase=Conversation.normalized(words)
+        guard !phrase.isEmpty, !Conversation.isStop(words),
+              !["pause","please pause","wait","暂停","请暂停","等一下","等等"].contains(phrase) else { return false }
+        let reference=Conversation.normalized(cue)
+        if phrase.contains(where: { $0.asciiValue == nil }) { return reference.contains(phrase) }
+        return (" "+reference+" ").contains(" "+phrase+" ")
+    }
     var onWords: (String,Bool) -> Void = { _,_ in }
     var onTurnEnd: () -> Void = {}
     var onFault: (String) -> Void = { _ in }
@@ -278,6 +291,8 @@ struct VoiceInput {
                     let words = String(part.text.characters).trimmingCharacters(in:.whitespacesAndNewlines)
                     if !words.isEmpty {
                         self.recognized=true
+                        if (self.speaking || ContinuousClock.now < self.echoUntil),
+                           Self.isEcho(words,of:self.spokenCue) { continue }
                         if self.speaking { self.interrupted += 1; self.silence() }
                         self.onWords(words,part.isFinal)
                     }
@@ -309,8 +324,9 @@ struct VoiceInput {
         guard running, !inputOnly, !text.isEmpty, !Policy.sensitive(text) else { return }
         silence()
         speaking = true
+        spokenCue=String(text.prefix(300))
         let id = outputID
-        let utterance = AVSpeechUtterance(string:String(text.prefix(300)))
+        let utterance = AVSpeechUtterance(string:spokenCue)
         utterance.voice = AVSpeechSynthesisVoice(language:text.range(of:"[一-龥]",options:.regularExpression) == nil ? "en-US":"zh-CN")
         synthesis = AVSpeechSynthesizer()
         speakerConverter = nil
@@ -320,7 +336,7 @@ struct VoiceInput {
                 guard let self, self.outputID == id, self.running else { return }
                 if buffer.frameLength <= 1 {
                     self.synthesized = true
-                    if self.queued == 0 { self.speaking = false }
+                    if self.queued == 0 { self.finishPlayback() }
                     return
                 }
                 if self.speakerConverter?.inputFormat != buffer.format {
@@ -333,7 +349,7 @@ struct VoiceInput {
                     Task { @MainActor in
                         guard self.outputID == id else { return }
                         self.queued -= 1
-                        if self.queued == 0 && self.synthesized { self.speaking = false }
+                        if self.queued == 0 && self.synthesized { self.finishPlayback() }
                     }
                 }
                 if !self.player.isPlaying && self.engine.isRunning { self.player.play() }
@@ -341,9 +357,14 @@ struct VoiceInput {
         }
     }
 
+    private func finishPlayback() {
+        speaking=false
+        echoUntil=ContinuousClock.now.advanced(by:.milliseconds(450))
+    }
+
     func silence() {
         outputID = UUID()
-        speaking = false
+        if speaking { finishPlayback() }
         queued = 0
         synthesized = false
         synthesis.stopSpeaking(at:.immediate)

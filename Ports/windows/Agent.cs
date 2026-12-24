@@ -38,6 +38,7 @@ namespace OpenSkyDive {
         CancellationTokenSource session;
         TaskCompletionSource<bool> decision;
         SpeechRecognitionEngine voice;
+        TalkGrammar grammar;
         SpeechSynthesizer speaker;
         Visual pendingImage;
         int[] pendingPath;
@@ -103,7 +104,7 @@ namespace OpenSkyDive {
             pause.Click+=(s,e)=>{if(suspended) Start(); else Cancel(true);};
             stop.Click+=(s,e)=>Cancel(false);
             approve.Click+=(s,e)=>{ if(decision!=null) {approve.Visible=false;decision.TrySetResult(true);} };
-            mic.Click+=(s,e)=>{if(voice!=null){EndVoice();Busy(session!=null);}else Listen();};
+            mic.Click+=(s,e)=>{if(voice!=null){EndVoice();Busy(session!=null || suspended);}else Listen();};
             FormClosing+=(s,e)=>Cancel(false);
             KeyPreview=true;
             KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape)Cancel(false);};
@@ -135,9 +136,11 @@ namespace OpenSkyDive {
                 "本机指令 · 读取 名称 / 点击 名称 / 填写 名称=文本 / 下滚 名称。自由描述请在模型设置里填写密钥。";
         }
         void Busy(bool active) {
+            if(grammar!=null)grammar.Request(session!=null || suspended);
             run.Enabled=mic.Enabled=refresh.Enabled=config.Enabled=targets.Enabled=goal.Enabled=options.Enabled=!active;
             launch.Enabled=!active;
-            pause.Enabled=active && session!=null; stop.Enabled=active || voice!=null; approve.Visible=false;
+            pause.Enabled=active && session!=null; stop.Enabled=active || voice!=null;
+            approve.Visible=decision!=null && !decision.Task.IsCompleted;
             if(voice!=null) {mic.Enabled=true;mic.Text="结束语音";}
             else mic.Text="语音";
             if(suspended && session==null){pause.Enabled=true;targets.Enabled=refresh.Enabled=goal.Enabled=true;}
@@ -145,6 +148,7 @@ namespace OpenSkyDive {
             pause.Text=suspended?"继续":"暂停";
         }
         void EndVoice() {
+            grammar=null;
             if(speaker!=null){speaker.SpeakAsyncCancelAll();speaker.Dispose();speaker=null;}
             previouslySpoken="";
             var old=voice; voice=null;
@@ -160,17 +164,73 @@ namespace OpenSkyDive {
                 speaker.SpeakAsyncCancelAll();speaker.SpeakAsync(previouslySpoken);
             }catch(InvalidOperationException){}
         }
-        void Heard(string words) {
+        internal static string Transport(string words,bool final) {
+            var p=System.Text.RegularExpressions.Regex.Replace(
+                words.Trim().TrimEnd('。','!','.','！',',','，','?','？').ToLowerInvariant(),@"^(请|麻烦|please\s+)\s*","");
+            if(new[]{"stop","stop now","cancel","停止","停一下","别动","取消","结束任务"}.Contains(p))return "stop";
+            if(new[]{"pause","wait","暂停","等一下","等等"}.Contains(p))return "pause";
+            if(final && new[]{"resume","continue","继续","继续执行"}.Contains(p))return "resume";
+            return "";
+        }
+        // Short controls competed with open dictation in the Windows speech
+        // engine. Change modes at an audio boundary, never by opening a second
+        // microphone. An explicit prefix still allows spoken corrections.
+        internal sealed class TalkGrammar {
+            readonly SpeechRecognitionEngine engine;
+            readonly DictationGrammar dictation=new DictationGrammar();
+            readonly Grammar controls,correction;
+            bool requested;
+            internal TalkGrammar(SpeechRecognitionEngine recognizer) {
+                engine=recognizer;
+                var culture=engine.RecognizerInfo.Culture;
+                engine.LoadGrammar(dictation);
+                var lang=culture.TwoLetterISOLanguageName;
+                if(lang!="zh" && lang!="en")return;
+                var words=new GrammarBuilder{Culture=culture};
+                words.Append(lang=="zh"
+                    ? new Choices("暂停","继续","停止","继续执行","请暂停","请停止","停一下","取消","等一下","等等","结束任务","别动","确认")
+                    : new Choices("pause","continue","resume","stop","please pause","please stop","stop now","cancel","wait","approve"));
+                controls=new Grammar(words){Priority=100,Enabled=false};
+                var edit=new GrammarBuilder{Culture=culture};
+                edit.Append(lang=="zh"?"改成":"change to");
+                edit.AppendDictation();
+                correction=new Grammar(edit){Enabled=false};
+                engine.LoadGrammar(controls);
+                engine.LoadGrammar(correction);
+                engine.RecognizerUpdateReached+=(s,e)=>SetMode((bool)e.UserToken);
+            }
+            internal void Request(bool active) {
+                if(requested==active || controls==null)return;
+                requested=active;
+                try{engine.RequestRecognizerUpdate(active);}
+                catch(InvalidOperationException){requested=!active;}
+            }
+            internal void SetMode(bool active) {
+                if(controls==null)return;
+                if(active){controls.Enabled=true;correction.Enabled=true;}
+                dictation.Enabled=!active;
+                if(!active){controls.Enabled=false;correction.Enabled=false;}
+            }
+        }
+        bool interrupted;
+        void Heard(string words,bool final) {
             string phrase=words.Trim().TrimEnd('。','!','.');
-            if(phrase=="" || (speaker!=null && speaker.State==SynthesizerState.Speaking &&
+            string command=Transport(words,final);
+            if(command=="stop"){Cancel(false);return;}
+            if(!final && command!="pause")return;
+            if(interrupted){if(final)interrupted=false;return;}
+            if(phrase=="" || phrase=="确认" || phrase.Equals("approve",StringComparison.OrdinalIgnoreCase) ||
+                (speaker!=null && speaker.State==SynthesizerState.Speaking &&
                 previouslySpoken.IndexOf(phrase,StringComparison.OrdinalIgnoreCase)>=0))return;
             if(speaker!=null)speaker.SpeakAsyncCancelAll();
-            if(phrase=="停止" || phrase.Equals("stop",StringComparison.OrdinalIgnoreCase)){Cancel(false);return;}
-            if(phrase=="暂停" || phrase.Equals("pause",StringComparison.OrdinalIgnoreCase)){Cancel(true);return;}
-            if(phrase=="继续" || phrase.Equals("resume",StringComparison.OrdinalIgnoreCase)){
+            if(command=="pause"){interrupted=!final; if(session!=null)Cancel(true);return;}
+            if(command=="resume"){
                 if(suspended && session==null)Start();return;
             }
             if(session!=null || suspended) {
+                phrase=System.Text.RegularExpressions.Regex.Replace(phrase,@"^(改成|change to\s+)\s*","",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if(phrase=="")return;
                 if(!suspended)Cancel(true);
                 goal.Text=phrase;status.Text="已暂停并收到新指令。说“继续”或点击继续以重新读取窗口。";return;
             }
@@ -182,20 +242,36 @@ namespace OpenSkyDive {
             try {
                 var recognizer=new SpeechRecognitionEngine();
                 voice=recognizer; Busy(true);
-                recognizer.LoadGrammar(new DictationGrammar()); recognizer.SetInputToDefaultAudioDevice();
+                if(talk.Checked)grammar=new TalkGrammar(recognizer);
+                else recognizer.LoadGrammar(new DictationGrammar());
+                recognizer.SetInputToDefaultAudioDevice();
                 if(talk.Checked){
+                    interrupted=false;
                     speaker=new SpeechSynthesizer();
-                    recognizer.SpeechRecognized+=(s,e)=>{
-                        if(e.Result==null || e.Result.Confidence<0.55 || voice!=recognizer || IsDisposed)return;
+                    recognizer.SpeechHypothesized+=(s,e)=>{
+                        if(e.Result==null || voice!=recognizer || IsDisposed)return;
                         string words=e.Result.Text;
-                        BeginInvoke((Action)(()=>{if(voice==recognizer)Heard(words);}));
+                        BeginInvoke((Action)(()=>{if(voice==recognizer)Heard(words,false);}));
+                    };
+                    recognizer.SpeechRecognitionRejected+=(s,e)=>{
+                        if(voice==recognizer && !IsDisposed)
+                            BeginInvoke((Action)(()=>{if(voice==recognizer)interrupted=false;}));
+                    };
+                    recognizer.SpeechRecognized+=(s,e)=>{
+                        if(e.Result==null || voice!=recognizer || IsDisposed)return;
+                        if(e.Result.Confidence<0.55){
+                            BeginInvoke((Action)(()=>{if(voice==recognizer)interrupted=false;}));
+                            return;
+                        }
+                        string words=e.Result.Text;
+                        BeginInvoke((Action)(()=>{if(voice==recognizer)Heard(words,true);}));
                     };
                     recognizer.RecognizeCompleted+=(s,e)=>{
                         if(voice!=recognizer || IsDisposed)return;
                         BeginInvoke((Action)(()=>{if(voice==recognizer){EndVoice();Busy(session!=null || suspended);}}));
                     };
                     recognizer.RecognizeAsync(RecognizeMode.Multiple);
-                    Busy(false);status.Text="对讲中 · 可说暂停、继续、停止，或说出新指令。";return;
+                    Busy(false);status.Text="对讲中 · 执行时说暂停、继续、停止，或用“改成…”修改指令。";return;
                 }
                 recognizer.RecognizeCompleted+=(s,e)=>{
                     if(IsDisposed || voice!=recognizer)return;
@@ -351,12 +427,21 @@ namespace OpenSkyDive {
                         status.Text="未能核对变化，已停止。请检查目标，避免重复。";return;
                     }
                     string evidence=verified?"已回读核对输入":"窗口已变化，操作效果待核对";
+                    if(target.browser && step.op=="press"){
+                        string from=Planner.PageTitle(nodes),to=Planner.PageTitle(after);
+                        if(from!="" && to!="" && from!=to)evidence+=" · "+from+" → "+to;
+                    }
                     receipts.Add(step.op+" "+step.node.name+" · "+evidence+
                         (step.node.safePress ? " "+String.Join(" ",after.Where(n=>n.role=="ControlType.Text").Select(n=>n.name)) : ""));
                     status.Text=evidence;
                     if(!demo && !cloud)return;
                 }
                 status.Text="达到规划次数上限，已停止。";
+            } catch(System.Net.WebException error) {
+                using(var response=error.Response as System.Net.HttpWebResponse){
+                    if(!token.IsCancellationRequested)status.Text=response==null?"模型连接失败 · "+error.Status+"。请检查网络与服务地址。":
+                        "模型接口返回 HTTP "+(int)response.StatusCode+"，请检查访问密钥、模型、地址和额度。";
+                }
             } catch(OperationCanceledException) {
                 if(!token.IsCancellationRequested || DateTime.UtcNow>=deadline)status.Text="请求或任务超时，已停止。";
             }

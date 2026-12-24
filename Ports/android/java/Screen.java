@@ -38,11 +38,26 @@ final class Screen {
     private int remaining=720;
     private final long deadline=SystemClock.uptimeMillis()+3500;
     Screen(String pkg,int id) {app=pkg;window=id;}
+    boolean webTitleOnly() {
+        if(origin.isEmpty())return false;
+        for(int i=0;i<items.size();i++)
+            if("android.webkit.WebView".equals(items.get(i).role))return i==items.size()-1;
+        return false;
+    }
     boolean same(Screen other) {
         if(!area.equals(other.area) || !app.equals(other.app) || window!=other.window || !document.equals(other.document) ||
             protectedContent!=other.protectedContent || items.size()!=other.items.size())return false;
         for(int i=0;i<items.size();i++) if(!items.get(i).same(other.items.get(i)))return false;
         return true;
+    }
+    boolean allowsUnchangedTab(Screen previous,Plan.Step step) {
+        // Clock ticks and updated badges elsewhere are irrelevant to selecting
+        // a stable native tab. Never relax freshness for other actions.
+        if(!"press".equals(step.op) || !step.item.navigation || !origin.isEmpty() ||
+            !document.isEmpty() || !previous.document.isEmpty() || !app.equals(previous.app) ||
+            window!=previous.window || protectedContent || previous.protectedContent ||
+            !area.equals(previous.area) || step.item.id<1 || step.item.id>items.size())return false;
+        return items.get(step.item.id-1).same(step.item);
     }
     static String str(CharSequence s){return s==null?"":s.toString().trim();}
     private static String label(CharSequence s){return str(s).replaceAll("[\\r\\n\\t]+"," ");}

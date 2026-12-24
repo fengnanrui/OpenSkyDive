@@ -114,7 +114,7 @@ final class Plan {
         JSONArray items=new JSONArray();
         for(Screen.Item item:screen.items) items.put(new JSONObject().put("id",item.id).put("role",item.role)
             .put("name",item.name).put("actions",new JSONArray(item.ops)).put("empty",item.edit && item.value.isEmpty()));
-        if(image!=null)items.put(new JSONObject().put("id",0).put("name","Window").put("role","Image").put("actions",new JSONArray().put("gesture")));
+        if(image!=null && c.vision)items.put(new JSONObject().put("id",0).put("name","Window").put("role","Image").put("actions",new JSONArray().put("gesture")));
         JSONArray recent=new JSONArray();
         int start=Math.max(0,history.size()-12);
         if(start>0)recent.put(start+" earlier attempts omitted. Verify current state.");
@@ -124,9 +124,22 @@ final class Plan {
         if(image!=null)content=new JSONArray().put(new JSONObject().put("type","text").put("text",data))
             .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url","data:image/jpeg;base64,"+image)));
         String prompt=read(context.getAssets().open("instructions.txt"));
-        return new JSONObject().put("model",c.model).put("messages",new JSONArray()
+        if(image!=null && !c.vision)prompt+="\nRead-only image. Return done with visible evidence or blocked. No actions are permitted.";
+        JSONObject request=new JSONObject().put("model",c.model).put("messages",new JSONArray()
             .put(new JSONObject().put("role","system").put("content",prompt))
-            .put(new JSONObject().put("role","user").put("content",content))).toString();
+            .put(new JSONObject().put("role","user").put("content",content)));
+        if(c.cloud() && "api.openai.com".equalsIgnoreCase(new URL(c.endpoint).getHost()))request.put("store",false);
+        return request.toString();
+    }
+    static String response(String body)throws JSONException{
+        JSONArray choices=new JSONObject(body).getJSONArray("choices");
+        if(choices.length()!=1)throw new JSONException("只接受一个决策");
+        JSONObject choice=choices.getJSONObject(0);
+        if(choice.has("finish_reason") && !"stop".equals(choice.optString("finish_reason")))
+            throw new JSONException("结果不完整");
+        Object content=choice.getJSONObject("message").get("content");
+        if(!(content instanceof String))throw new JSONException("没有文字决策");
+        return (String)content;
     }
     private volatile HttpsURLConnection active;
     private volatile boolean stopped;
@@ -140,16 +153,17 @@ final class Plan {
         active=conn;
         try {
             if(stopped) throw new InterruptedException();
-            conn.setConnectTimeout(12000);conn.setReadTimeout(45000);conn.setUseCaches(false);
+            conn.setConnectTimeout(15000);conn.setReadTimeout(75000);conn.setUseCaches(false);
             conn.setInstanceFollowRedirects(false);conn.setRequestMethod("POST");conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type","application/json");
             conn.setRequestProperty("Authorization","Bearer "+c.key);
             byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=conn.getOutputStream()){if(stopped) throw new InterruptedException();out.write(bytes);}
-            if(conn.getResponseCode()!=200) throw new IOException("HTTP "+conn.getResponseCode());
-            return new JSONObject(read(conn.getInputStream())).getJSONArray("choices").getJSONObject(0)
-                .getJSONObject("message").getString("content");
+            int status=conn.getResponseCode();
+            if(status!=200)throw new Exception("模型接口返回 HTTP "+status+
+                (status==401 || status==403?"，请检查访问密钥与模型权限。":status==429?"，请核对额度或稍后再试。":"，请检查地址和模型。"));
+            return response(read(conn.getInputStream()));
         } finally {active=null;conn.disconnect();}
     }
 }

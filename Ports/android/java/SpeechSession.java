@@ -16,6 +16,7 @@ final class SpeechSession implements RecognitionListener {
     private TextToSpeech output;
     private int retries;
     private boolean ready;
+    private boolean interrupted;
     SpeechSession(Context c,Consumer<String> commands,Consumer<String> status){
         context=c;listener=commands;this.status=status;
     }
@@ -34,20 +35,39 @@ final class SpeechSession implements RecognitionListener {
         Intent intent=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
+        interrupted=false;
         try{mic.startListening(intent);}catch(RuntimeException e){unavailable();}
     }
     private void unavailable(){close();status.accept("本机对讲不可用，请用浮条控制。");}
     void say(String words){
         if(output!=null && ready)output.speak(words.substring(0,Math.min(150,words.length())),TextToSpeech.QUEUE_FLUSH,null,"status");
     }
+    static String command(String text,boolean complete){
+        String phrase=text.toLowerCase(Locale.ROOT).trim().replaceAll("[。.!！,，?？]+$","")
+            .replaceFirst("^(请|麻烦|please\\s+)\\s*","").replaceAll("\\s+"," ");
+        if(phrase.matches("stop|stop now|cancel|停止|停一下|别动|取消|结束任务"))return "stop";
+        if(phrase.matches("pause|wait|暂停|等一下|等等"))return "pause";
+        if(complete && phrase.matches("resume|continue|继续|继续执行"))return "resume";
+        return "";
+    }
+    private void accept(Bundle b,boolean complete){
+        if(mic==null || b==null)return;
+        ArrayList<String> candidates=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        if(candidates!=null && !candidates.isEmpty()){
+            String signal=command(candidates.get(0),complete);
+            if(signal.isEmpty() || (interrupted && !signal.equals("stop")))return;
+            // A partial pause consumes the turn. A later transcription revision
+            // cannot unexpectedly resume or grant an approval.
+            interrupted=true;
+            if(output!=null)output.stop();
+            listener.accept(signal);
+        }
+    }
     public void onResults(Bundle b){
         if(mic==null)return;
         retries=0;
-        ArrayList<String> candidates=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        if(candidates!=null && !candidates.isEmpty()){
-            String phrase=candidates.get(0).trim().toLowerCase(Locale.ROOT).replaceAll("[。.！!]$","");
-            listener.accept(phrase);
-        }
+        accept(b,true);
         if(mic!=null)ui.postDelayed(this::listen,250);
     }
     public void onError(int code){
@@ -66,5 +86,5 @@ final class SpeechSession implements RecognitionListener {
     public void onReadyForSpeech(Bundle b){} public void onBeginningOfSpeech(){}
     public void onEndOfSpeech(){} public void onBufferReceived(byte[] b){}
     public void onRmsChanged(float f){} public void onEvent(int n,Bundle b){}
-    public void onPartialResults(Bundle b){}
+    public void onPartialResults(Bundle b){accept(b,false);}
 }

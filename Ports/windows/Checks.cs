@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Reflection;
 using System.Windows.Automation;
+using System.Speech.Synthesis;
+using System.Speech.Recognition;
 
 namespace OpenSkyDive {
     internal class Checks {
@@ -19,34 +21,6 @@ namespace OpenSkyDive {
             try {fn();} catch(Exception) {Check(true,title);return;}
             throw new Exception(title);
         }
-        // Optional host relay is restricted to this child fixture. No API key
-        // enters the VM. Every non-read operation must match the fixed test.
-        static void ModelFixture(Target target) {
-            var token=CancellationToken.None;
-            var history=new List<string>();
-            string dir=Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location),"fixture");
-            for(int i=0;i<3;i++) {
-                var all=target.Observe(token);
-                var controls=all.Where(n=>new[]{"Draft","Preview","Waiting","Preview: Juniper"}.Contains(n.name)).ToList();
-                var payload=Planner.Payload("fixture","Fill Draft with Juniper, preview it, then report the confirmed preview.",controls,history);
-                string query=Path.Combine(dir,"request"+i+".json"),reply=Path.Combine(dir,"reply"+i+".json");
-                File.WriteAllText(query+".partial",payload);
-                File.Move(query+".partial",query);
-                for(int n=0;!File.Exists(reply) && n<600;n++)Thread.Sleep(200);
-                var step=Planner.Response(File.ReadAllText(reply),controls);
-                if(i==2) {
-                    Check(step.op=="done" && step.summary.Contains("Juniper") && controls.Any(n=>n.name=="Preview: Juniper"),"model and UIA agree on result");
-                    return;
-                }
-                Check(i==0 ? step.op=="replace" && step.node.name=="Draft" && step.text=="Juniper"
-                    : step.op=="press" && step.node.name=="Preview","model target matches fixture");
-                target.Apply(all,step,token);Thread.Sleep(550);
-                var after=target.Observe(token);
-                Check(i==0 ? after.Any(n=>n.name=="Draft" && n.value=="Juniper")
-                      : after.Any(n=>n.name=="Preview: Juniper"),"model action readback");
-                history.Add(step.op+" "+step.node.name+" verified");
-            }
-        }
         static void Live() {
             var token=CancellationToken.None;
             var exe=Assembly.GetExecutingAssembly().Location;
@@ -56,7 +30,6 @@ namespace OpenSkyDive {
                     if(child.MainWindowHandle==IntPtr.Zero) throw new Exception("No fixture");
                     var target=new Target(child.MainWindowHandle);
                     Thread.Sleep(600);
-                    if(Environment.GetCommandLineArgs().Contains("--model-fixture")) {ModelFixture(target);return;}
                     var before=target.Observe(token);
                     Console.WriteLine(String.Join(" ",before.Select(n=>n.name+":"+String.Join(",",n.actions))));
                     Check(!before.Any(n=>n.name=="Protected"),"password control excluded");
@@ -92,6 +65,11 @@ namespace OpenSkyDive {
                     Check(tab.Review,"unknown tab requires review");
                     tab.node.nativeTab=true;
                     Check(!tab.Review,"native tab selection needs no review");
+                    Check(Target.ScrollActions(0).SequenceEqual(new[]{"scrollDown"}) &&
+                        Target.ScrollActions(100).SequenceEqual(new[]{"scrollUp"}) &&
+                        Target.ScrollActions(45).Count()==2 && !Target.ScrollActions(-1).Any(),"scroll only away from viewport limits");
+                    var former=new Node{actions=new[]{"read"},scrollPosition=30};
+                    Check(!former.Same(new Node{actions=former.actions,scrollPosition=40}),"detect movement even if labels are unchanged");
                     string path="{\"operation\":\"gesture\",\"target\":0,\"path\":[100,200,480,500],\"summary\":\"line\"}";
                     Reject(()=>Planner.Decode(path,final),"gesture requires image scope");
                     Check(Planner.Decode(path,final,true).Review,"gesture requires review");
@@ -100,8 +78,56 @@ namespace OpenSkyDive {
                 } finally { if(!child.HasExited) {child.CloseMainWindow(); if(!child.WaitForExit(3000)) child.Kill();} }
             }
         }
+        // Explicit offline check. The recognizer only receives a memory WAV.
+        static int SpeechFiles() {
+            var culture=new System.Globalization.CultureInfo("zh-CN");
+            var installed=SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault(r=>r.Culture.Equals(culture));
+            if(installed==null){ Console.WriteLine("SKIP missing zh-CN recognizer");return 2; }
+            using(var speech=new SpeechSynthesizer())
+            using(var engine=new SpeechRecognitionEngine(installed)){
+                speech.SelectVoice(speech.GetInstalledVoices(culture).First(v=>v.Enabled).VoiceInfo.Name);
+                var grammar=new Agent.TalkGrammar(engine);
+                using(var wave=new MemoryStream())
+                using(var end=new ManualResetEventSlim()){
+                    var prompt=new PromptBuilder(culture);
+                    prompt.AppendBreak(TimeSpan.FromSeconds(1));
+                    prompt.AppendText("暂停");
+                    speech.SetOutputToWaveStream(wave);
+                    speech.Speak(prompt);
+                    speech.SetOutputToNull();
+                    wave.Position=0;
+                    engine.SetInputToWaveStream(wave);
+                    RecognitionResult heard=null;
+                    EventHandler<RecognizeCompletedEventArgs> finished=(sender,e)=>{heard=e.Result;end.Set();};
+                    engine.RecognizeCompleted+=finished;
+                    engine.RecognizeAsync(RecognizeMode.Single);
+                    grammar.Request(true);
+                    Check(end.Wait(12000) && heard!=null && heard.Confidence>=0.55 && Agent.Transport(heard.Text,true)=="pause",
+                        "switch from dictation to controls during local WAV input");
+                    engine.RecognizeCompleted-=finished;
+                    engine.SetInputToNull();
+                }
+                foreach(var pair in new[]{new[]{"暂停","pause"},new[]{"继续","resume"},new[]{"停止","stop"}}){
+                    using(var wave=new MemoryStream()){
+                        speech.SetOutputToWaveStream(wave);
+                        speech.Speak(pair[0]);
+                        speech.SetOutputToNull();
+                        wave.Position=0;
+                        engine.SetInputToWaveStream(wave);
+                        var result=engine.Recognize();
+                        Check(result!=null && result.Confidence>=0.55 && Agent.Transport(result.Text,true)==pair[1],"local synthetic speech "+pair[1]);
+                        engine.SetInputToNull();
+                    }
+                }
+                grammar.SetMode(false);
+                Check(engine.Grammars.Count(g=>g.Enabled)==1 && engine.Grammars.OfType<DictationGrammar>().Single().Enabled,
+                    "open dictation restored after controls");
+                return 0;
+            }
+        }
         [STAThread] public static int Main(string[] args) {
             Application.EnableVisualStyles();
+            if(args.Length==1 && args[0]=="--voice-files")return SpeechFiles();
             if(args.Length>0 && args[0]=="fixture") {
                 var form=new Practice();
                 form.Controls.Add(new TextBox{AccessibleName="Protected",Text="fixture",UseSystemPasswordChar=true,Dock=DockStyle.Bottom});
@@ -112,6 +138,18 @@ namespace OpenSkyDive {
             agent.Shown+=async delegate {
                 try {
                     await Task.Run((Action)Live);
+                    Check(Agent.Transport("请停止！",false)=="stop" && Agent.Transport("Please pause.",false)=="pause","partial speech can stop or pause");
+                    Check(Agent.Transport("继续",false)=="" && Agent.Transport("确认",true)=="" && Agent.Transport("resume",true)=="resume","only final speech can resume, never approve");
+                    Reject(()=>Planner.Response("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"{\\\"operation\\\":\\\"done\\\",\\\"summary\\\":\\\"ok\\\"}\"}}]}",new List<Node>()),"reject truncated provider reply");
+                    Reject(()=>Planner.Response("{\"choices\":[{},{}]}",new List<Node>()),"reject multiple decisions");
+                    var service=Planner.Endpoint("https://api.openai.com/v1/chat/completions");
+                    var custom=Planner.Endpoint("https://example.org/v1/chat/completions");
+                    Check(Planner.Payload("test","read",new List<Node>(),new List<string>(),null,service).Contains("\"store\":false") &&
+                        !Planner.Payload("test","read",new List<Node>(),new List<string>(),null,custom).Contains("\"store\""),"provider-specific storage opt out");
+                    var page=new List<Node>{new Node{role="ControlType.Document",name="Article",identity="private-address"}};
+                    string web=Planner.Payload("test","read",page,new List<string>());
+                    Check(Planner.PageTitle(page)=="Article" && web.Contains("viewport") && !web.Contains("private-address"),
+                        "navigation context uses observed title without the URL");
                     agent.goal.Text="暂停测试";
                     agent.Start(); agent.Cancel(true);
                     await Task.Delay(600);

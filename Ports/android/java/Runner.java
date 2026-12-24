@@ -12,6 +12,8 @@ final class Runner {
         void render(String message,boolean review,boolean ended);
         default void capture(Screen view,java.util.function.Consumer<Frame> cb) {cb.accept(null);}
         default void preview(Frame frame,int[] path) {}
+        default void uncover(Screen view, Plan.Step step) {}
+        default void refreshWebTree() {}
         default void gesture(Frame frame,int[] path)throws Exception{throw new Exception("当前设备不支持手势。");}
     }
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -21,7 +23,7 @@ final class Runner {
     private final List<String> history=new ArrayList<>(),sent=new ArrayList<>();
     private final List<Screen> dispatches=new ArrayList<>();
     private Plan request;
-    private int generation,calls;
+    private int generation,calls,drift;
     private final long deadline=SystemClock.elapsedRealtime()+3600000;
     private Frame frame;
     private String pinnedOrigin;
@@ -90,21 +92,47 @@ final class Runner {
                 proceed(ticket,screen,Plan.local(command,screen));
             } else if(!config.cloud())proceed(ticket,screen,Plan.local(config.goal,screen));
             else {
+                if(!config.vision && screen.webTitleOnly()){
+                    host.render("等待网页内容…",false,false);
+                    ui.postDelayed(()->settleWeb(ticket,screen,0),650);
+                    return;
+                }
                 if(!config.vision){request(ticket,screen);return;}
-                host.capture(screen,image->{
-                    if(ticket!=generation)return;
-                    if(image==null){finish("当前窗口无法安全截图，请关闭图像选项或换用普通页面。");return;}
-                    frame=image;host.preview(image,null);
-                    host.render("核对本次图像与控件名称后分享给所选模型。",true,false);
-                    approval=()->{
-                        try{
-                            if(!screen.same(screen()))throw new Exception("页面已变，取消图像分享。");
-                            host.preview(null,null);request(ticket,screen);
-                        }catch(Exception e){fail(e);}
-                    };
-                });
+                preview(ticket,screen);
             }
         }catch(Exception e){fail(e);}
+    }
+    private void preview(int ticket,Screen screen) {
+        host.render("正在获取本机预览…",false,false);
+        host.capture(screen,image->{
+            if(ticket!=generation)return;
+            if(image==null && (!config.vision || screen.items.isEmpty() || screen.webTitleOnly())){
+                finish("当前窗口无法安全截图，未发送图像。");return;
+            }
+            frame=image;host.preview(image,null);
+            host.render(image==null?"无法安全截图。改为只分享本轮过滤后的控件名称和任务记录？不发送图像。":
+                "核对本次图像与控件名称后分享给所选模型。",true,false);
+            approval=()->{
+                try{
+                    if(!screen.same(screen()))throw new Exception("页面已变，取消分享。");
+                    host.preview(null,null);request(ticket,screen);
+                }catch(Exception e){fail(e);}
+            };
+        });
+    }
+    // One local preview on a text-only run requires a separate gesture
+    // from the user. It grants neither ongoing capture nor pointer control.
+    private void offerPreview(int ticket,Screen current){
+        if(Build.VERSION.SDK_INT<34 || current.protectedContent || !config.cloud() || config.vision){
+            finish("无法读取网页正文，请检查页面。");return;
+        }
+        host.render("网页正文不可读。允许在本机预览一次窗口截图？发送前会再次询问。",true,false);
+        approval=()->{
+            try{
+                if(ticket!=generation || !current.same(screen()))throw new Exception("窗口已变化，取消预览。");
+                preview(ticket,current);
+            }catch(Exception e){fail(e);}
+        };
     }
     private void request(int ticket,Screen screen)throws Exception{
         String payload=Plan.payload(context,config,screen,history,frame==null?null:frame.jpeg);
@@ -115,7 +143,12 @@ final class Runner {
                 String raw=worker.ask(config,payload);
                 ui.post(()->{
                     if(ticket!=generation)return;
-                    try {proceed(ticket,screen,Plan.decode(new JSONObject(raw),screen,frame!=null));}
+                    try {
+                        boolean oneShot=frame!=null && !config.vision;
+                        Plan.Step step=Plan.decode(new JSONObject(raw),screen,config.vision && frame!=null);
+                        if(oneShot && step.item!=null){finish("单次读图只用于回答，未执行操作。");return;}
+                        proceed(ticket,screen,step);
+                    }
                     catch(Exception e){fail(e);}
                 });
             }catch(Exception e){ui.post(()->{if(ticket==generation)fail(e);});}
@@ -131,11 +164,25 @@ final class Runner {
         if(sent.size()>=limit()) {finish("达到操作次数上限。");return;}
         Runnable run=()->{
             host.preview(null,null);host.render("执行 · "+step.describe(),false,false);
+            host.uncover(screen,step);
             ui.postDelayed(()->{
                 if(ticket!=generation)return;
                 try {
                     Screen fresh=screen();
-                    if(!fresh.same(screen)){finish("窗口已变化，已取消旧操作。");return;}
+                    if(!fresh.same(screen) && !fresh.allowsUnchangedTab(screen,step)){
+                        // This approval cannot be reused. A transient banner
+                        // may have disappeared while the model was thinking.
+                        // Only re-plan before dispatch, with a new review.
+                        if(config.cloud() && !config.demo && !config.vision && drift++<2 &&
+                            fresh.app.equals(screen.app) && fresh.window==screen.window &&
+                            fresh.document.equals(screen.document) && !fresh.protectedContent){
+                            host.render("窗口有变化，已取消旧操作，正在重新读取…",false,false);
+                            ui.postDelayed(()->observe(ticket),750);
+                            return;
+                        }
+                        finish("窗口已变化，已取消旧操作。");return;
+                    }
+                    drift=0;
                     sent.add(step.describe());
                     dispatches.add(screen);
                     if(step.path!=null) {
@@ -150,7 +197,10 @@ final class Runner {
                         });
                     } else {
                         host.apply(fresh,step);
-                        ui.postDelayed(()->verify(ticket,screen,step,0),500);
+                        // Avoid asking WebView for a virtual subtree in the
+                        // middle of its document swap.
+                        boolean webPress=!fresh.origin.isEmpty() && "press".equals(step.op);
+                        ui.postDelayed(()->verify(ticket,screen,step,0),webPress?2200:500);
                     }
                 }catch(Exception e){fail(e);}
             },300);
@@ -163,6 +213,7 @@ final class Runner {
     private void verify(int ticket,Screen before,Plan.Step step,int attempt) {
         if(ticket!=generation)return;
         try {
+            if(!before.origin.isEmpty() && "press".equals(step.op))host.refreshWebTree();
             Screen after=screen();
             if(before.origin.isEmpty() && step.path==null && attempt<6 && before.same(after)){
                 host.render("正在核对窗口变化…",false,false);
@@ -193,8 +244,29 @@ final class Runner {
             String evidence=verified?"已回读核对输入":"窗口已变化，操作效果待核对";
             history.add(step.op+" "+step.item.name+" · "+evidence);
             if(!config.demo && !config.cloud())finish(evidence);
+            else if(!before.origin.isEmpty() && "press".equals(step.op)){
+                host.render("等待网页内容…",false,false);
+                ui.postDelayed(()->settleWeb(ticket,after,0),650);
+            }
             else if(!before.origin.isEmpty())ui.postDelayed(()->observe(ticket),900);
             else observe(ticket);
+        }catch(Exception e){fail(e);}
+    }
+    // A WebView can publish the destination URL and title while its
+    // accessibility subtree still belongs to a loading document. Re-read
+    // without repeating the press or sending a skeleton to the planner.
+    private void settleWeb(int ticket,Screen last,int attempt){
+        if(ticket!=generation)return;
+        try {
+            host.refreshWebTree();
+            Screen current=screen();
+            boolean empty=current.webTitleOnly() && !config.vision;
+            if(attempt<7 && (empty || !current.same(last))){
+                ui.postDelayed(()->settleWeb(ticket,current,attempt+1),600);
+                return;
+            }
+            if(empty){offerPreview(ticket,current);return;}
+            observe(ticket);
         }catch(Exception e){fail(e);}
     }
 }

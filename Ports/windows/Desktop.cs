@@ -17,6 +17,22 @@ namespace OpenSkyDive {
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
         [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr child,string cls,string name);
         [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr child);
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern int GetPackageFamilyName(IntPtr process,ref uint length,StringBuilder name);
+        static bool SystemCalculator(int id) {
+            // Query the package identity without loading the target's
+            // modules. This also works across 32/64-bit process boundaries.
+            IntPtr handle=OpenProcess(0x1000,false,id);
+            if(handle==IntPtr.Zero)return false;
+            try {
+                var name=new StringBuilder(128);
+                uint length=(uint)name.Capacity;
+                return GetPackageFamilyName(handle,ref length,name)==0 &&
+                    name.ToString()=="Microsoft.WindowsCalculator_8wekyb3d8bbwe";
+            } finally { CloseHandle(handle); }
+        }
         delegate bool Visitor(IntPtr h,IntPtr data);
         internal readonly IntPtr handle;
         readonly IntPtr content;
@@ -30,7 +46,8 @@ namespace OpenSkyDive {
         readonly int pid;
         readonly long started;
         readonly string title;
-        public override string ToString() { return title; }
+        string observedTitle;
+        public override string ToString() { return observedTitle ?? title; }
         static string Title(IntPtr h) {
             var text=new StringBuilder(256); GetWindowText(h,text,text.Capacity);
             return text.ToString();
@@ -52,10 +69,7 @@ namespace OpenSkyDive {
             GetWindowThreadProcessId(content,out contentPid);
             using(var child=Process.GetProcessById(contentPid)) {
                 contentStarted=child.StartTime.ToFileTimeUtc();
-                if(child.ProcessName.Equals("CalculatorApp",StringComparison.OrdinalIgnoreCase)) {
-                    string binary=child.MainModule.FileName;
-                    calculator=binary.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)+@"\WindowsApps\Microsoft.WindowsCalculator_",StringComparison.OrdinalIgnoreCase);
-                }
+                calculator=child.ProcessName.Equals("CalculatorApp",StringComparison.OrdinalIgnoreCase) && SystemCalculator(contentPid);
                 if(child.ProcessName.Equals("SystemSettings",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException();
             }
         }
@@ -121,10 +135,20 @@ namespace OpenSkyDive {
             var nodes=new List<Node>();
             Walk(root,nodes,0,ref budget,watch,token);
             Validate();
-            if(browser && CheckSite(Document(AutomationElement.FromHandle(content),token))!=location)throw new InvalidOperationException();
-            if(browser)foreach(var n in nodes)n.identity=location+"|"+n.identity;
+            if(browser){
+                // Report the page observed for this decision, even after
+                // navigation. The window and origin remain pinned.
+                string currentTitle=Title(handle);
+                if(CheckSite(Document(AutomationElement.FromHandle(content),token))!=location)throw new InvalidOperationException();
+                observedTitle=String.IsNullOrWhiteSpace(currentTitle)?Planner.PageTitle(nodes):currentTitle;
+                foreach(var n in nodes)n.identity=location+"|"+n.identity;
+            }
             if(nodes.Count==0 && !(ImageScope && !Protected)) throw new InvalidOperationException();
             return nodes;
+        }
+        internal static IEnumerable<string> ScrollActions(double percent) {
+            if(percent>=0 && percent<100)yield return "scrollDown";
+            if(percent>0 && percent<=100)yield return "scrollUp";
         }
         void Walk(AutomationElement e,List<Node> nodes,int depth,ref int budget,Stopwatch clock,CancellationToken token) {
             token.ThrowIfCancellationRequested();
@@ -164,12 +188,18 @@ namespace OpenSkyDive {
                         if(value.Length>200 || Planner.Private(value) || (value!="" && name.Contains(value))){Protected=true;return;}
                         if(!v.IsReadOnly) caps.Add("replace");
                     }
-                    if(e.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern) && ((ScrollPattern)pattern).Current.VerticallyScrollable)
-                        caps.AddRange(new[]{"scrollDown","scrollUp"});
+                    double? position=null;
+                    if(e.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern)){
+                        var scroll=((ScrollPattern)pattern).Current;
+                        if(scroll.VerticallyScrollable){
+                            position=scroll.VerticalScrollPercent;
+                            caps.AddRange(ScrollActions(position.Value));
+                        }
+                    }
                     bool arithmetic=calculator && type==ControlType.Button &&
                         Regex.IsMatch(state.AutomationId,@"^(num[0-9]|plus|minus|multiply|divide|equal|decimalSeparator|negate|percent|squareRoot|xpower2)Button$");
                     nodes.Add(new Node {id=nodes.Count+1,name=name,role=type.ProgrammaticName,empty=value=="",value=value,safePress=arithmetic,
-                        nativeTab=nativeTab,actions=caps.ToArray(),element=e,identity=String.Join(".",e.GetRuntimeId())});
+                        nativeTab=nativeTab,scrollPosition=position,actions=caps.ToArray(),element=e,identity=String.Join(".",e.GetRuntimeId())});
                 }
             }
             var walker=TreeWalker.ControlViewWalker;
