@@ -4,4 +4,12 @@
 *.local
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.apk
+*.idsig
+*.exe
+__pycache__/
 xcuserdata/

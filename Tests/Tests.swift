@@ -591,6 +591,22 @@ struct Tests {
         let two = try run.review(saveAction,item:duplicate,scene:scene,live:true)
         run.record(two)
         try check(rejects { _ = try run.review(saveAction,item:save,scene:saveView,live:true) }, "A-B-A loop detected")
+        var rotating = Runtime()
+        func rotatingView(_ n: Int) -> SceneState {
+            let entry = Control(id:n,role:"AXButton",label:n % 2 == 0 ? "Menu" : "Details",value:"",press:true,replace:false)
+            return SceneState(app:"Lab",window:"Clock",controls:[entry],truncated:false)
+        }
+        for n in 1...4 {
+            let view = rotatingView(n)
+            let step = try rotating.review(Proposal(operation:.press,target:n,summary:"read"),item:view.controls[0],scene:view,live:true)
+            rotating.record(step)
+            _ = rotating.reconcile(rotatingView(n+1),request:"Read")
+        }
+        let fresh = rotatingView(5)
+        try check(rejects { _ = try rotating.review(Proposal(operation:.press,target:5,summary:"retry"),item:fresh.controls[0],scene:fresh,live:true) },
+                  "unverified A-B cycle cannot be replayed through rotating ids")
+        let another = SceneState(app:fresh.app,window:"Different",controls:fresh.controls,truncated:false)
+        _ = try rotating.review(Proposal(operation:.press,target:5,summary:"read"),item:fresh.controls[0],scene:another,live:true)
 
         let approved = Target(id:456,name:"Destination",launched:nil)
         let passage = Proposal(operation:.handoff,text:"Maple",summary:"Carry room name")
@@ -715,7 +731,7 @@ struct Tests {
             _ = extended.reconcile(current,request:"Read")
             if n == 16 {
                 let context = extended.input(request:"Read",snapshot:current,plan:nil,visual:nil,omitted:[])
-                try check(context.history.count == 9 && context.history[0].result.contains("8 earlier") &&
+                try check(context.history.count == 9 && context.history[0].result.contains("8 earlier") && context.history[0].result.contains("expand ×8") &&
                           extended.history.count == 16, "bounded long-task context retains full ledger")
                 try check(rejects { _ = try extended.review(expand,item:box,scene:scene,live:true) },
                           "cannot replay action after context rolls over")

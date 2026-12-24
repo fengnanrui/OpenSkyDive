@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.openskydive.checks">
+    <application android:label="OpenSkyDive Checks" android:theme="@android:style/Theme.Material.Light">
+        <activity android:name="app.openskydive.agent.Fixture" android:exported="true"/>
+    </application>
+    <instrumentation android:name="app.openskydive.agent.Checks" android:targetPackage="app.openskydive.agent"/>
+</manifest>

@@ -1,4 +1,16 @@
-# Tandem
+# OpenSkyDive
+
+用文字或语音描述目标，助手在你选择的窗口中读取控件，逐步执行并核对变化。三个平台各自使用系统原生接口，源码位于同一个仓库。Windows 和 Android 目前是首个可运行版本。
+
+| 平台 | 从这里开始 | 当前范围 |
+| --- | --- | --- |
+| macOS | [Swift 源码](Sources) · [构建](#启动) | 保留 Tandem 应用名和签名标识，支持本机模型、云端、Edge、视觉和语音对话 |
+| Windows 11 | [WinForms 源码](Ports/windows) · [构建与测试](docs/PORTS.md#windows) | 选择单个窗口，使用 UI Automation 读取、填写、点击和滚动 |
+| Android 12+ | [Android 源码](Ports/android) · [构建与测试](docs/PORTS.md#android) | 选定前台窗口，通过无障碍服务和悬浮条执行，会在切换窗口时停止 |
+
+**第一次使用**可以从本机练习开始，无需密钥。Windows 和 Android 支持本机单条指令和兼容 Chat Completions 的 HTTPS 模型服务。请先看[权限、实测范围与限制](docs/PORTS.md)以及[上游对照与实现依据](docs/UPSTREAM.md)。请勿提交模型密钥、签名证书或个人窗口数据。
+
+## macOS · Tandem
 
 **0.8.1**　[画笔、跨域网页和读图](#在当前标签页读图和标注) · [Edge 当前标签页](#在-edge-当前标签页连续操作) · [与 Skydive 的功能对照、实测结果和限制](REVIEW.md)
 

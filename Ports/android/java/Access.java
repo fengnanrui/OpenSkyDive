@@ -1,0 +1,97 @@
+package app.openskydive.agent;
+
+import android.accessibilityservice.AccessibilityService;
+import android.graphics.PixelFormat;
+import android.view.*;
+import android.view.accessibility.*;
+import android.widget.*;
+import java.net.URL;
+import static app.openskydive.agent.Main.*;
+
+public final class Access extends AccessibilityService implements Runner.Host {
+    static Access instance;
+    private WindowManager manager;
+    private LinearLayout panel;
+    private TextView status;
+    private Button confirm,pause;
+    private Runner runner;
+    private String selected,candidate;
+    private int window;
+    private boolean held,ended;
+    private String notice;
+    @Override protected void onServiceConnected(){instance=this;manager=getSystemService(WindowManager.class);}
+    @Override public void onInterrupt(){close();}
+    @Override public void onDestroy(){close();if(instance==this)instance=null;super.onDestroy();}
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if(panel==null || ended || held)return;
+        String app=Screen.str(event.getPackageName());
+        if(app.equals(getPackageName()))return;
+        if(runner==null)showCandidate(app);
+        else if(!selected.equals(app) || event.getWindowId()!=window) {
+            runner.stop();
+            render("前台窗口已切换，任务停止。",false,true);
+        }
+    }
+    private boolean allowed(String app) {
+        return !app.isEmpty() && !app.equals(getPackageName()) && !app.equals("android") &&
+            !app.matches("(?i).*(settings|systemui|permissioncontroller|packageinstaller|keyguard|launcher|keyboard|inputmethod|password|authenticator|bitwarden|keepass|1password|wallet|bank|termux|installer|payment|securitycenter).*");
+    }
+    private void showCandidate(String app) {
+        candidate=allowed(app)?app:null;
+        status.setText(candidate==null?"切换到目标应用后开始":candidate+"\n"+notice);
+        confirm.setEnabled(candidate!=null);
+    }
+    void arm(Plan.Config config) throws Exception {
+        close();ended=false;held=false;
+        notice=config.cloud() ? "将任务、控件名称及操作记录发往 "+new URL(config.endpoint).getHost():"仅在本机处理";
+        panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(rounded(this,0xfffbfcf8,20));int pad=dp(this,14);panel.setPadding(pad,pad,pad,pad);
+        status=text(this,"",14);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ScrollView details=new ScrollView(this);details.addView(status);
+        panel.addView(details,-1,dp(this,91));
+        LinearLayout buttons=row(this);add(panel,buttons,6);
+        confirm=button(this,config.cloud()?"共享并开始":"开始",true);
+        pause=button(this,"暂停",false);pause.setVisibility(View.GONE);
+        Button stop=button(this,"停止",false);
+        part(buttons,confirm,1);part(buttons,pause,1);part(buttons,stop,1);
+        stop.setOnClickListener(v->close());
+        showCandidate("");
+        confirm.setOnClickListener(v->{
+            if(runner!=null){runner.approve();return;}
+            AccessibilityNodeInfo root=getRootInActiveWindow();
+            if(root==null || candidate==null || !candidate.equals(Screen.str(root.getPackageName()))) {
+                showCandidate(root==null?"":Screen.str(root.getPackageName()));return;
+            }
+            selected=candidate;window=root.getWindowId();
+            runner=new Runner(this,config,this);
+            confirm.setText("允许这一步");runner.start();
+        });
+        pause.setOnClickListener(v->{
+            if(runner==null || ended)return;
+            held=!held;pause.setText(held?"继续":"暂停");
+            if(held){runner.pause();render("已暂停，继续将重新读取原窗口。",false,false);}
+            else runner.start();
+        });
+        WindowManager.LayoutParams lp=new WindowManager.LayoutParams(
+            Math.min(getResources().getDisplayMetrics().widthPixels-dp(this,20),dp(this,430)),
+            WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.TRANSLUCENT);
+        lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;lp.y=dp(this,20);
+        try{manager.addView(panel,lp);}catch(RuntimeException e){panel=null;throw e;}
+    }
+    @Override public Screen observe() throws Exception {return Screen.capture(getRootInActiveWindow(),selected,window);}
+    @Override public void apply(Screen fresh,Plan.Step step) throws Exception { fresh.dispatch(step); }
+    @Override public void render(String message,boolean review,boolean finished) {
+        if(panel==null)return;
+        ended=finished;status.setText(message);
+        ((ScrollView)status.getParent()).scrollTo(0,0);
+        confirm.setVisibility(review?View.VISIBLE:View.GONE);
+        pause.setVisibility(finished?View.GONE:View.VISIBLE);
+        if(finished){confirm.setOnClickListener(null);runner=null;}
+    }
+    private void close() {
+        if(runner!=null)runner.stop();runner=null;
+        if(panel!=null)manager.removeView(panel);
+        panel=null;confirm=null;pause=null;status=null;candidate=null;selected=null;
+    }
+}
