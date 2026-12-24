@@ -7,7 +7,7 @@ import ScreenCaptureKit
         defer { apps.close() }
         let source = try await apps.open("com.apple.Preview",file:apps.graphic(4))
         let list = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
-        guard let window = list.windows.first(where: { $0.owningApplication?.processID == source.id && $0.title?.hasPrefix("TandemTrial") == true }),
+        guard let window = list.windows.first(where: { $0.owningApplication?.processID == source.id && $0.title?.hasPrefix("OpenSkyDiveTrial") == true }),
               let display = list.displays.first(where: { $0.frame.contains(CGPoint(x:window.frame.midX,y:window.frame.midY)) }) else {
             throw Problem("Cannot isolate test window")
         }

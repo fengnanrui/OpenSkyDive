@@ -56,7 +56,7 @@ struct Workspace: View {
                 Companion.shared.update()
             }
             .onChange(of:session.answer) { _,_ in Companion.shared.update() }
-            .onReceive(NotificationCenter.default.publisher(for:.tandemStopVoice)) { _ in voice.stop() }
+            .onReceive(NotificationCenter.default.publisher(for:.openskydiveStopVoice)) { _ in voice.stop() }
             .onChange(of:session.live) { _,_ in Companion.shared.dismissReply() }
             .onDisappear { voice.stop(); session.stop(); Companion.shared.dismissReply() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -111,7 +111,7 @@ struct Workspace: View {
             Text(session.live ? "What should I do?" : "Try a practice run")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
             Text(session.startingFromRequest ? "Tell me which app or browser to use. You’ll see what will open before anything happens." :
-                    session.live && session.webMode ? "Open a website or try the offline sample. Tell Tandem what to find or change." : session.live ? "Choose an app and describe a goal. Review its window data before sharing it with your model." :
+                    session.live && session.webMode ? "Open a website or try the offline sample. Tell OpenSkyDive what to find or change." : session.live ? "Choose an app and describe a goal. Review its window data before sharing it with your model." :
                     "Pick a sample or write your own note. You’ll see each proposed change before it happens.")
                 .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             Spacer().frame(height: 8)

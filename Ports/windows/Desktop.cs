@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Text.RegularExpressions;
 using System.Windows.Automation;
 
 namespace OpenSkyDive {
@@ -14,8 +15,18 @@ namespace OpenSkyDive {
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder title,int limit);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+        [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr child,string cls,string name);
+        [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr child);
         delegate bool Visitor(IntPtr h,IntPtr data);
-        readonly IntPtr handle;
+        internal readonly IntPtr handle;
+        readonly IntPtr content;
+        readonly int contentPid;
+        readonly long contentStarted;
+        readonly bool calculator;
+        internal readonly bool browser;
+        internal bool Protected {get;private set;}
+        internal bool ImageScope {get;set;}
+        string origin;
         readonly int pid;
         readonly long started;
         readonly string title;
@@ -26,11 +37,26 @@ namespace OpenSkyDive {
         }
         internal Target(IntPtr h) {
             handle=h; title=Title(h); GetWindowThreadProcessId(h,out pid);
+            content=h;
             using(var p=Process.GetProcessById(pid)) {
                 started=p.StartTime.ToFileTimeUtc();
                 string name=p.ProcessName.ToLowerInvariant();
+                browser=name=="msedge" || name=="chrome" || name=="firefox";
+                if(name=="applicationframehost") {
+                    var hosted=FindWindowEx(h,IntPtr.Zero,"Windows.UI.Core.CoreWindow",null);
+                    if(hosted!=IntPtr.Zero)content=hosted;
+                }
                 if(new[]{"systemsettings","credentialui","consent","logonui","keepass","1password","bitwarden","powershell","pwsh","cmd","windowsterminal","regedit","mmc","taskmgr","securityhealth"}.Any(name.Contains))
                     throw new InvalidOperationException("Protected application");
+            }
+            GetWindowThreadProcessId(content,out contentPid);
+            using(var child=Process.GetProcessById(contentPid)) {
+                contentStarted=child.StartTime.ToFileTimeUtc();
+                if(child.ProcessName.Equals("CalculatorApp",StringComparison.OrdinalIgnoreCase)) {
+                    string binary=child.MainModule.FileName;
+                    calculator=binary.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)+@"\WindowsApps\Microsoft.WindowsCalculator_",StringComparison.OrdinalIgnoreCase);
+                }
+                if(child.ProcessName.Equals("SystemSettings",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException();
             }
         }
         internal static List<Target> Windows() {
@@ -49,20 +75,55 @@ namespace OpenSkyDive {
         }
         void Validate() {
             int owner; GetWindowThreadProcessId(handle,out owner);
-            if(owner!=pid || !IsWindowVisible(handle) || IsIconic(handle) || Title(handle)!=title)
+            if(owner!=pid || !IsWindowVisible(handle) || IsIconic(handle) || (!browser && Title(handle)!=title))
                 throw new InvalidOperationException("Target changed");
             using(var p=Process.GetProcessById(pid))
                 if(p.StartTime.ToFileTimeUtc()!=started) throw new InvalidOperationException();
+            GetWindowThreadProcessId(content,out owner);
+            if(owner!=contentPid || (content!=handle && !IsChild(handle,content))) throw new InvalidOperationException();
+            using(var p=Process.GetProcessById(contentPid))
+                if(p.StartTime.ToFileTimeUtc()!=contentStarted)throw new InvalidOperationException();
+        }
+        static AutomationElement Document(AutomationElement window,CancellationToken token) {
+            var match=new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document);
+            token.ThrowIfCancellationRequested();
+            // Chromium may only expose its document after the first UIA query.
+            // Do not fall back to sending the toolbar or unrelated tab names.
+            for(int n=0;n<8;n++){
+                token.ThrowIfCancellationRequested();
+                var visible=window.FindAll(TreeScope.Descendants,match).Cast<AutomationElement>()
+                    .Where(e=>!e.Current.IsOffscreen && !e.Current.IsPassword).Take(2).ToList();
+                if(visible.Count==1)return visible[0];
+                if(visible.Count>1)throw new InvalidOperationException("Ambiguous web document");
+                if(token.WaitHandle.WaitOne(250))token.ThrowIfCancellationRequested();
+            }
+            throw new InvalidOperationException("Open an HTTPS document");
+        }
+        private string CheckSite(AutomationElement document) {
+            object pattern;
+            Uri site;
+            if(!document.TryGetCurrentPattern(ValuePattern.Pattern,out pattern) ||
+                !Uri.TryCreate(((ValuePattern)pattern).Current.Value,UriKind.Absolute,out site) ||
+                site.Scheme!="https" || !String.IsNullOrEmpty(site.UserInfo))throw new InvalidOperationException("No verified site");
+            string current=site.GetLeftPart(UriPartial.Authority);
+            if(origin!=null && current!=origin)throw new InvalidOperationException("Site changed");
+            origin=current;
+            return site.AbsoluteUri;
         }
         internal List<Node> Observe(CancellationToken token) {
             Validate();
-            var root=AutomationElement.FromHandle(handle);
+            var root=AutomationElement.FromHandle(content);
+            string location=null;
+            if(browser){root=Document(root,token);location=CheckSite(root);}
             var watch=Stopwatch.StartNew();
-            int budget=320;
+            Protected=false;
+            int budget=browser?750:320;
             var nodes=new List<Node>();
             Walk(root,nodes,0,ref budget,watch,token);
             Validate();
-            if(nodes.Count==0) throw new InvalidOperationException();
+            if(browser && CheckSite(Document(AutomationElement.FromHandle(content),token))!=location)throw new InvalidOperationException();
+            if(browser)foreach(var n in nodes)n.identity=location+"|"+n.identity;
+            if(nodes.Count==0 && !(ImageScope && !Protected)) throw new InvalidOperationException();
             return nodes;
         }
         void Walk(AutomationElement e,List<Node> nodes,int depth,ref int budget,Stopwatch clock,CancellationToken token) {
@@ -70,28 +131,45 @@ namespace OpenSkyDive {
             if(--budget<0 || nodes.Count>=60 || depth>18) return;
             if(clock.ElapsedMilliseconds>5000) throw new TimeoutException();
             var state=e.Current;
-            if(state.ProcessId!=pid || state.IsOffscreen || state.IsPassword || !state.IsEnabled) return;
-            if(depth>0) {
-                string name=state.Name.Trim();
-                if(Planner.Private(name)) return;
+            if(state.ProcessId!=contentPid)return;
+            if(state.IsPassword){Protected=true;return;}
+            if(state.IsOffscreen && !browser)return;
+            if(state.IsEnabled && !state.IsOffscreen && (depth>0 || browser)) {
+                string name=Regex.Replace(state.Name.Trim(),@"[\r\n\t]+"," ");
+                if(Planner.Private(name)){Protected=true;return;}
                 var type=state.ControlType;
-                if(name.Length>0 && name.Length<=100 && type!=ControlType.Document && type!=ControlType.Pane) {
+                if(type==ControlType.Document && name.Length==0)name="Web page";
+                if(name.Length==0 && type==ControlType.Edit)name="Input";
+                if(name.Length>0 && name.Length<=600 && type!=ControlType.Pane) {
                     var caps=new List<string>{"read"};
                     string value=null;
                     object pattern;
-                    if(type==ControlType.Button && e.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)) caps.Add("press");
+                    if((type==ControlType.Button || type==ControlType.Hyperlink || type==ControlType.MenuItem) &&
+                         e.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)) caps.Add("press");
+                    bool nativeTab=false;
+                    if(type==ControlType.TabItem && e.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern)){
+                        var tab=((SelectionItemPattern)pattern).Current;
+                        if(!tab.IsSelected){
+                            caps.Add("select");
+                            var container=tab.SelectionContainer;
+                            nativeTab=!browser && container!=null && container.Current.ProcessId==contentPid &&
+                                container.Current.ControlType==ControlType.Tab;
+                        }
+                    }
                     if(type==ControlType.Edit) {
                         if(!Object.Equals(e.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty,true),false) ||
                            !e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)) return;
                         var v=((ValuePattern)pattern).Current;
                         value=v.Value;
-                        if(value.Length>200 || Planner.Private(value) || (value!="" && name.Contains(value))) return;
+                        if(value.Length>200 || Planner.Private(value) || (value!="" && name.Contains(value))){Protected=true;return;}
                         if(!v.IsReadOnly) caps.Add("replace");
                     }
                     if(e.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern) && ((ScrollPattern)pattern).Current.VerticallyScrollable)
                         caps.AddRange(new[]{"scrollDown","scrollUp"});
-                    nodes.Add(new Node {id=nodes.Count+1,name=name,role=type.ProgrammaticName,empty=value=="",value=value,
-                        actions=caps.ToArray(),element=e,identity=String.Join(".",e.GetRuntimeId())});
+                    bool arithmetic=calculator && type==ControlType.Button &&
+                        Regex.IsMatch(state.AutomationId,@"^(num[0-9]|plus|minus|multiply|divide|equal|decimalSeparator|negate|percent|squareRoot|xpower2)Button$");
+                    nodes.Add(new Node {id=nodes.Count+1,name=name,role=type.ProgrammaticName,empty=value=="",value=value,safePress=arithmetic,
+                        nativeTab=nativeTab,actions=caps.ToArray(),element=e,identity=String.Join(".",e.GetRuntimeId())});
                 }
             }
             var walker=TreeWalker.ControlViewWalker;
@@ -107,7 +185,7 @@ namespace OpenSkyDive {
             var fresh=current.Single(x=>x.Same(step.node) && x.actions.Contains(step.op));
             var e=fresh.element;
             Validate();
-            if(e.Current.IsPassword || !e.Current.IsEnabled || e.Current.IsOffscreen || e.Current.ProcessId!=pid)
+            if(e.Current.IsPassword || !e.Current.IsEnabled || e.Current.IsOffscreen || e.Current.ProcessId!=contentPid)
                 throw new InvalidOperationException();
             if(step.op=="replace") {
                 var p=(ValuePattern)e.GetCurrentPattern(ValuePattern.Pattern);
@@ -118,6 +196,10 @@ namespace OpenSkyDive {
                 var p=(InvokePattern)e.GetCurrentPattern(InvokePattern.Pattern);
                 token.ThrowIfCancellationRequested();
                 p.Invoke();
+            } else if(step.op=="select") {
+                var p=(SelectionItemPattern)e.GetCurrentPattern(SelectionItemPattern.Pattern);
+                token.ThrowIfCancellationRequested();
+                p.Select();
             } else if(step.op=="scrollDown" || step.op=="scrollUp") {
                 var p=(ScrollPattern)e.GetCurrentPattern(ScrollPattern.Pattern);
                 token.ThrowIfCancellationRequested();

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Drawing;
 using System.Collections.Generic;
 using System.Speech.Recognition;
+using System.Speech.Synthesis;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -23,16 +24,28 @@ namespace OpenSkyDive {
     internal sealed class Agent : Form {
         internal readonly TextBox goal=Box("Request","Try OpenSkyDive");
         readonly TextBox endpoint=Box("HTTPS endpoint","https://api.openai.com/v1/chat/completions");
-        readonly TextBox model=Box("Model","gpt-4.1-mini"),key=Box("API key · in memory","");
+        readonly TextBox model=Box("Model","gpt-4.1-mini"),key=Box("API 密钥","");
         readonly ComboBox targets=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList };
         readonly TextBox status=new TextBox { Multiline=true, ReadOnly=true, ScrollBars=ScrollBars.Vertical,
             BackColor=Color.White, BorderStyle=BorderStyle.None, AccessibleName="任务状态" };
         readonly Button run=Btn("执行"),pause=Btn("暂停"),stop=Btn("停止"),mic=Btn("语音"),approve=Btn("允许这一步");
-        readonly Button refresh=Btn("刷新窗口"),config=Btn("模型设置");
+        readonly Button refresh=Btn("刷新"),config=Btn("模型设置"),launch=Btn("打开应用");
+        readonly CheckBox extended=new CheckBox {Text="长任务 · 100 步",AutoSize=true};
+        readonly CheckBox vision=new CheckBox {Text="窗口图像",AutoSize=true};
+        readonly CheckBox talk=new CheckBox {Text="连续对讲",AutoSize=true};
+        readonly Button picture=Btn("看图"),save=Btn("加密保存"),forget=Btn("清除");
         readonly Panel options=new Panel{Visible=false};
         CancellationTokenSource session;
         TaskCompletionSource<bool> decision;
         SpeechRecognitionEngine voice;
+        SpeechSynthesizer speaker;
+        Visual pendingImage;
+        int[] pendingPath;
+        DateTime deadline;
+        string previouslySpoken="";
+        bool restoring;
+        Target previous;
+        string pausedGoal;
         internal Practice practice;
         bool suspended;
         internal string Status {get{return status.Text;}}
@@ -44,10 +57,12 @@ namespace OpenSkyDive {
             Text="OpenSkyDive"; Font=new Font("Segoe UI",10); BackColor=Color.White;
             StartPosition=FormStartPosition.CenterScreen; FormBorderStyle=FormBorderStyle.FixedDialog;
             MaximizeBox=false; AutoScaleMode=AutoScaleMode.Dpi; ClientSize=new Size(560,276);
-            Put(targets,18,18,324,32); Put(refresh,349,15,92,32); Put(config,447,15,95,32);
+            Put(targets,18,18,260,32);Put(refresh,284,15,57,32);Put(launch,348,15,93,32);Put(config,447,15,95,32);
             goal.Font=new Font("Segoe UI",13); Put(goal,18,61,432,35); Put(mic,457,58,85,36);
             Put(run,18,110,234,36); Put(pause,260,110,75,36); Put(stop,342,110,75,36); Put(approve,424,110,118,36);
-            Put(status,18,160,524,105); Put(options,18,276,524,180);
+            Put(status,18,160,450,105);Put(picture,472,157,70,34);picture.Visible=false;
+            Put(options,18,276,524,262);
+            picture.Click+=(s,e)=>{if(pendingImage!=null) pendingImage.Preview(pendingPath);};
             key.UseSystemPasswordChar=true;
             int y=0;
             foreach(var field in new[]{endpoint,model,key}) {
@@ -55,23 +70,51 @@ namespace OpenSkyDive {
                 field.SetBounds(162,y,355,30);
                 options.Controls.AddRange(new Control[]{label,field}); y+=38;
             }
-            var hint=new Label{Text="密钥只保存在本次进程。云端会收到任务、所选窗口的控件名称和操作记录。留空使用本地指令，例如「读取 Preview」「填写 Draft=示例」。"};
+            var hint=new Label{Text="云端接收任务、所选窗口的控件名称及历史。窗口图像会在发送前预览。仅在本机保存密钥，修改地址后需重新输入。"};
             hint.SetBounds(0,115,518,60);options.Controls.Add(hint);
+            extended.SetBounds(0,181,146,28);vision.SetBounds(157,181,110,28);talk.SetBounds(275,181,112,28);
+            save.SetBounds(0,220,108,32);forget.SetBounds(119,220,86,32);
+            options.Controls.AddRange(new Control[]{extended,vision,talk,save,forget});
+            save.Click+=(s,e)=>{
+                try {Profile.Save(endpoint.Text.Trim(),model.Text.Trim(),key.Text.Trim());status.Text="已用当前 Windows 账户加密保存。";}
+                catch{status.Text="保存失败，请检查地址、密钥和模型。";}
+            };
+            forget.Click+=(s,e)=>{
+                try{Profile.Clear();key.Clear();status.Text="已移除本机配置。";}catch{status.Text="无法清除配置。";}
+            };
             config.Click+=(s,e)=>{options.Visible=!options.Visible;ClientSize=new Size(ClientSize.Width,options.Visible?options.Bottom+10:options.Top);};
             targets.SelectedIndexChanged+=(s,e)=>Mode();
             key.TextChanged+=(s,e)=>Mode();
-            endpoint.TextChanged+=(s,e)=>Mode();
+            endpoint.TextChanged+=(s,e)=>{if(!restoring)key.Clear();Mode();};
             goal.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Enter && run.Enabled) { e.SuppressKeyPress=true; run.PerformClick(); }};
             refresh.Click+=(s,e)=>Reload();
+            launch.Click+=async(s,e)=>{
+                if(session!=null || suspended)return;
+                launch.Enabled=false;
+                try {
+                    Launch.ByName(goal.Text);
+                    await Task.Delay(1200);
+                    if(IsDisposed || session!=null || suspended)return;
+                    Reload();status.Text="已请求打开应用，请从上方选择目标窗口。";
+                }catch(Exception){status.Text="输入完整的开始菜单应用名，再点打开应用。重名应用请手动打开。";}
+                finally{if(!IsDisposed)launch.Enabled=session==null && !suspended;}
+            };
             run.Click+=(s,e)=>Start();
             pause.Click+=(s,e)=>{if(suspended) Start(); else Cancel(true);};
             stop.Click+=(s,e)=>Cancel(false);
             approve.Click+=(s,e)=>{ if(decision!=null) {approve.Visible=false;decision.TrySetResult(true);} };
-            mic.Click+=(s,e)=>Listen();
+            mic.Click+=(s,e)=>{if(voice!=null){EndVoice();Busy(session!=null);}else Listen();};
             FormClosing+=(s,e)=>Cancel(false);
             KeyPreview=true;
             KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape)Cancel(false);};
             targets.Items.Add("本机练习 · 不联网"); targets.SelectedIndex=0;
+            try{
+                restoring=true;
+                var profile=Profile.Load();
+                if(profile!=null){endpoint.Text=profile[0];model.Text=profile[1];key.Text=profile[2];}
+            }catch{status.Text="无法恢复加密配置。可在模型设置中重新保存。";}finally{restoring=false;}
+            Shown+=(s,e)=>{foreach(var item in Target.Windows())targets.Items.Add(item);};
+            goal.SelectAll();
             Busy(false);
         }
         void Reload() {
@@ -93,21 +136,67 @@ namespace OpenSkyDive {
         }
         void Busy(bool active) {
             run.Enabled=mic.Enabled=refresh.Enabled=config.Enabled=targets.Enabled=goal.Enabled=options.Enabled=!active;
-            pause.Enabled=active && voice==null; stop.Enabled=active; approve.Visible=false;
+            launch.Enabled=!active;
+            pause.Enabled=active && session!=null; stop.Enabled=active || voice!=null; approve.Visible=false;
+            if(voice!=null) {mic.Enabled=true;mic.Text="结束语音";}
+            else mic.Text="语音";
+            if(suspended && session==null){pause.Enabled=true;targets.Enabled=refresh.Enabled=goal.Enabled=true;}
+            if(!active || suspended){picture.Visible=false;pendingImage=null;pendingPath=null;}
             pause.Text=suspended?"继续":"暂停";
         }
         void EndVoice() {
+            if(speaker!=null){speaker.SpeakAsyncCancelAll();speaker.Dispose();speaker=null;}
+            previouslySpoken="";
             var old=voice; voice=null;
             if(old!=null) {
                 try {old.RecognizeAsyncCancel();}catch(InvalidOperationException) {}
                 old.Dispose();
             }
         }
+        void Say(string text) {
+            if(voice==null || speaker==null)return;
+            try {
+                previouslySpoken=text.Length>180?text.Substring(0,180):text;
+                speaker.SpeakAsyncCancelAll();speaker.SpeakAsync(previouslySpoken);
+            }catch(InvalidOperationException){}
+        }
+        void Heard(string words) {
+            string phrase=words.Trim().TrimEnd('。','!','.');
+            if(phrase=="" || (speaker!=null && speaker.State==SynthesizerState.Speaking &&
+                previouslySpoken.IndexOf(phrase,StringComparison.OrdinalIgnoreCase)>=0))return;
+            if(speaker!=null)speaker.SpeakAsyncCancelAll();
+            if(phrase=="停止" || phrase.Equals("stop",StringComparison.OrdinalIgnoreCase)){Cancel(false);return;}
+            if(phrase=="暂停" || phrase.Equals("pause",StringComparison.OrdinalIgnoreCase)){Cancel(true);return;}
+            if(phrase=="继续" || phrase.Equals("resume",StringComparison.OrdinalIgnoreCase)){
+                if(suspended && session==null)Start();return;
+            }
+            if(session!=null || suspended) {
+                if(!suspended)Cancel(true);
+                goal.Text=phrase;status.Text="已暂停并收到新指令。说“继续”或点击继续以重新读取窗口。";return;
+            }
+            goal.Text=phrase;
+            if(targets.SelectedIndex==0 || key.TextLength==0)Start();
+            else status.Text="已转写 · 核对共享窗口和接收方后执行。";
+        }
         void Listen() {
             try {
                 var recognizer=new SpeechRecognitionEngine();
                 voice=recognizer; Busy(true);
                 recognizer.LoadGrammar(new DictationGrammar()); recognizer.SetInputToDefaultAudioDevice();
+                if(talk.Checked){
+                    speaker=new SpeechSynthesizer();
+                    recognizer.SpeechRecognized+=(s,e)=>{
+                        if(e.Result==null || e.Result.Confidence<0.55 || voice!=recognizer || IsDisposed)return;
+                        string words=e.Result.Text;
+                        BeginInvoke((Action)(()=>{if(voice==recognizer)Heard(words);}));
+                    };
+                    recognizer.RecognizeCompleted+=(s,e)=>{
+                        if(voice!=recognizer || IsDisposed)return;
+                        BeginInvoke((Action)(()=>{if(voice==recognizer){EndVoice();Busy(session!=null || suspended);}}));
+                    };
+                    recognizer.RecognizeAsync(RecognizeMode.Multiple);
+                    Busy(false);status.Text="对讲中 · 可说暂停、继续、停止，或说出新指令。";return;
+                }
                 recognizer.RecognizeCompleted+=(s,e)=>{
                     if(IsDisposed || voice!=recognizer)return;
                     BeginInvoke((Action)(()=>{
@@ -128,17 +217,48 @@ namespace OpenSkyDive {
             suspended=hold;
             if(session!=null)session.Cancel();
             if(decision!=null)decision.TrySetCanceled();
-            EndVoice(); Busy(hold);
+            if(!hold || !talk.Checked)EndVoice();
+            if(hold)pausedGoal=goal.Text;
+            if(!hold && session==null){receipts.Clear();sent.Clear();dispatches.Clear();}
+            Busy(hold);
             if(hold && session!=null)pause.Enabled=false;
-            status.Text=hold?"已暂停 · 继续将重新读取窗口。已提交的操作无法撤回。":"已停止 · 已提交的操作无法撤回。";
+            status.Text=hold?"已暂停 · 继续将重新读取窗口。切换目标可沿用最近三步，已提交的操作无法撤回。":"已停止 · 已提交的操作无法撤回。";
         }
         readonly List<string> receipts=new List<string>();
         readonly List<string> sent=new List<string>();
         readonly List<List<Node>> dispatches=new List<List<Node>>();
+        internal static List<string> RecentResults(List<string> history) {
+            return history.Skip(Math.Max(0,history.Count-3)).Select(r=>
+                r.StartsWith("Prior window: ",StringComparison.Ordinal)?r:"Prior window: "+r).ToList();
+        }
+        async Task Review(CancellationToken token) {
+            var pending=new TaskCompletionSource<bool>();
+            decision=pending;
+            approve.Visible=true;
+            try {
+                using(token.Register(()=>pending.TrySetCanceled()))await pending.Task;
+                token.ThrowIfCancellationRequested();
+            } finally {
+                decision=null;
+                approve.Visible=false;
+            }
+        }
         int calls;
         internal async void Start() {
             if(session!=null) return;
-            bool resume=suspended;
+            bool resume=suspended && pausedGoal==goal.Text && (targets.SelectedIndex==0?previous==null:previous==targets.SelectedItem);
+            bool handoff=suspended && !resume && pausedGoal==goal.Text && previous!=null && targets.SelectedIndex>0;
+            if(handoff) {
+                var transfer=RecentResults(receipts);
+                if(MessageBox.Show(this,"在所选窗口继续任务？"+Environment.NewLine+targets.SelectedItem+
+                    Environment.NewLine+"沿用以下步骤记录，下一次规划会读取新窗口。"+Environment.NewLine+String.Join(Environment.NewLine,transfer),
+                    "OpenSkyDive",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+                receipts.Clear();
+                receipts.AddRange(transfer);
+                resume=true;
+            }
+            if(!resume)deadline=DateTime.UtcNow.AddHours(1);
+            previous=targets.SelectedIndex==0?null:targets.SelectedItem as Target;
             if(!resume) {receipts.Clear();sent.Clear();dispatches.Clear();calls=0;}
             suspended=false;
             var source=new CancellationTokenSource(); session=source;
@@ -147,7 +267,7 @@ namespace OpenSkyDive {
             string task=goal.Text.Trim();
             try {
                 bool demo=targets.SelectedIndex==0;
-                if(task.Length==0 || task.Length>(demo?200:400) || Planner.Private(task)) throw new InvalidDataException();
+                if(task.Length==0 || task.Length>(demo?200:2000) || Planner.Private(task)) throw new InvalidDataException();
                 var cloud=!demo && key.TextLength>0;
                 var url=cloud? Planner.Endpoint(endpoint.Text.Trim()):null;
                 if(cloud && String.IsNullOrWhiteSpace(model.Text)) throw new InvalidDataException();
@@ -158,7 +278,11 @@ namespace OpenSkyDive {
                     target=new Target(practice.Handle);
                     await Task.Delay(350,token);
                 } else target=(Target)targets.SelectedItem;
-                while(++calls<=11) {
+                target.ImageScope=cloud && vision.Checked;
+                int limit=extended.Checked && !demo?100:20;
+                source.CancelAfter(TimeSpan.FromSeconds(Math.Max(1,(deadline-DateTime.UtcNow).TotalSeconds)));
+                while(++calls<=limit+2 && DateTime.UtcNow<deadline) {
+                    pendingImage=null;pendingPath=null;picture.Visible=false;
                     token.ThrowIfCancellationRequested();
                     status.Text="正在读取 · "+target;
                     var nodes=await Task.Run(()=>target.Observe(token),token);
@@ -168,43 +292,74 @@ namespace OpenSkyDive {
                         if(practice.result.Text=="Preview: "+task) {status.Text="已核对预览 · "+task;return;}
                         step=Planner.Local(practice.field.Text==task ? "press Preview" : "replace Draft="+task,nodes);
                     } else if(cloud) {
+                        if(vision.Checked){
+                            if(target.Protected){status.Text="窗口包含受保护内容，图像分享已取消。";return;}
+                            pendingImage=await Task.Run(()=>new Visual(target.handle),token);
+                            token.ThrowIfCancellationRequested();
+                            if(!Target.Equal(nodes,await Task.Run(()=>target.Observe(token),token)) || target.Protected)
+                                throw new InvalidOperationException("Window changed during capture");
+                            picture.Visible=true;pendingImage.Preview(null);
+                            token.ThrowIfCancellationRequested();
+                            status.Text="共享本次窗口图像到 "+url.Authority+"？可点看图重新核对。";
+                            await Review(token);
+                        }
                         status.Text="规划中 · "+url.Host+" · 第 "+calls+" 步";
-                        step=await Planner.Next(url,key.Text,model.Text,task,nodes,receipts.ToList(),token);
+                        step=await Planner.Next(url,key.Text,model.Text,task,nodes,receipts.ToList(),token,pendingImage==null?null:pendingImage.jpeg);
                     } else step=Planner.Local(task,nodes);
                     token.ThrowIfCancellationRequested();
-                    if(step.node==null) {status.Text=(step.op=="done"?"模型答复 · ":"需要协助 · ")+step.summary;return;}
-                    if(step.op=="read") {status.Text="读取到 · "+step.node.name;return;}
+                    if(step.node==null) {status.Text=(step.op=="done"?"模型答复 · ":"需要协助 · ")+step.summary;Say(step.summary);return;}
+                    if(step.op=="read") {status.Text="读取到 · "+step.node.name;Say(step.node.name);return;}
                     string action=step.Describe();
-                    if(sent.Count>=10 || sent.Where((a,i)=>a==action && (step.Review || Target.Equal(dispatches[i],nodes))).Any()) {
+                    if(sent.Count>=limit || sent.Where((a,i)=>a==action && (step.Review || Target.Equal(dispatches[i],nodes))).Any()) {
                         status.Text="已阻止重复操作或超出步数。";return;
                     }
                     if(!demo && step.Review) {
+                        if(step.op=="gesture"){pendingPath=step.path;pendingImage.Preview(pendingPath);token.ThrowIfCancellationRequested();}
                         status.Text="请核对目标和操作 · "+target+Environment.NewLine+"#"+step.node.id+"  "+action;
-                        decision=new TaskCompletionSource<bool>();
-                        approve.Visible=true;
-                        await decision.Task;
-                        decision=null;
+                        await Review(token);
                     }
                     token.ThrowIfCancellationRequested();
                     status.Text="正在执行 · "+action;
                     await Task.Delay(260,token);
                     sent.Add(action);
                     dispatches.Add(nodes);
-                    await Task.Run(()=>target.Apply(nodes,step,token),token);
-                    await Task.Delay(450,token);
+                    var image=pendingImage;
+                    if(step.op=="gesture"){
+                        await Task.Run(()=>{
+                            if(!Target.Equal(nodes,target.Observe(token)) || target.Protected)throw new InvalidOperationException();
+                            image.Dispatch(step.path,token);
+                        },token);
+                    }else await Task.Run(()=>target.Apply(nodes,step,token),token);
+                    await Task.Delay(target.browser?1500:450,token);
                     var after=await Task.Run(()=>target.Observe(token),token);
+                    if(target.browser && step.op=="press"){
+                        for(int wait=0;wait<40 && Target.Equal(nodes,after);wait++){
+                            status.Text="等待网页响应 · "+(wait+1)+" 秒，不重复点击";
+                            await Task.Delay(1000,token);
+                            after=await Task.Run(()=>target.Observe(token),token);
+                        }
+                    }
                     token.ThrowIfCancellationRequested();
                     bool verified=step.op=="replace" && after.Any(n=>n.identity==step.node.identity && n.value==step.text);
-                    if((step.op=="replace" && !verified) || Target.Equal(nodes,after)) {
+                    bool pixelsChanged=false;
+                    if(step.op=="gesture" && Target.Equal(nodes,after) && !target.Protected) {
+                        var readback=await Task.Run(()=>new Visual(target.handle),token);
+                        token.ThrowIfCancellationRequested();
+                        pixelsChanged=image.jpeg!=readback.jpeg;
+                    }
+                    if((step.op=="replace" && !verified) || (Target.Equal(nodes,after) && !pixelsChanged)) {
                         status.Text="未能核对变化，已停止。请检查目标，避免重复。";return;
                     }
                     string evidence=verified?"已回读核对输入":"窗口已变化，操作效果待核对";
-                    receipts.Add(step.op+" "+step.node.name+" · "+evidence);
+                    receipts.Add(step.op+" "+step.node.name+" · "+evidence+
+                        (step.node.safePress ? " "+String.Join(" ",after.Where(n=>n.role=="ControlType.Text").Select(n=>n.name)) : ""));
                     status.Text=evidence;
                     if(!demo && !cloud)return;
                 }
                 status.Text="达到规划次数上限，已停止。";
-            } catch(OperationCanceledException) { if(!token.IsCancellationRequested) status.Text="请求超时。"; }
+            } catch(OperationCanceledException) {
+                if(!token.IsCancellationRequested || DateTime.UtcNow>=deadline)status.Text="请求或任务超时，已停止。";
+            }
               catch(Exception e) { if(!token.IsCancellationRequested)status.Text="已停止 · "+e.GetType().Name+" · 检查窗口是否变化、控件名、模型和网络。"; }
             finally {
                 decision=null;session=null;source.Dispose();

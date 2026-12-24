@@ -462,7 +462,7 @@ struct Tests {
                    site+"%2faccount",site+"../read",site+"admin/edit"].allSatisfy { PublicWebTask.destination($0) == nil },
                   "reject private, ambiguous, transactional and download addresses")
         let link = Control(id:1,role:"Web link",label:"Index",value:"/library/",press:true,replace:false,browsing:true)
-        let facts = SceneState(app:"Tandem Web",window:site,controls:[link],truncated:false)
+        let facts = SceneState(app:"OpenSkyDive Web",window:site,controls:[link],truncated:false)
         let remoteCopy = try JSONDecoder().decode(Control.self,from:JSONEncoder().encode(link))
         var research = Runtime()
         let follow = try research.review(decision,item:link,scene:facts,live:true)
@@ -695,7 +695,7 @@ struct Tests {
         let files = Control(id:9,role:"Web link",label:"Files",value:"/files",press:true,replace:false)
         let bins = Control(id:10,role:"Web link",label:"Files (archived)",value:"/old",press:true,replace:false)
         func literal(_ request:String, _ history:[Turn]=[], _ controls:[Control]?=nil) -> Int? {
-            LocalModel.requestedPress(.init(request:request,scene:SceneState(app:"Tandem Web",window:"Web",
+            LocalModel.requestedPress(.init(request:request,scene:SceneState(app:"OpenSkyDive Web",window:"Web",
                 controls:controls ?? [menu,files,bins],truncated:false),history:history))
         }
         let ordered = "Press Show menu. Click the Files link. Press Show menu again."

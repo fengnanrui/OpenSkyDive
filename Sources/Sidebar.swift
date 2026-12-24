@@ -15,7 +15,7 @@ struct Sidebar: View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 10) {
                 Emblem()
-                Text("Tandem").font(.system(size: 22, weight: .bold, design: .rounded))
+                Text("OpenSkyDive").font(.system(size: 22, weight: .bold, design: .rounded))
                 Spacer()
                 Button { setup = true } label: {
                     Image(systemName: "gearshape").font(.title3).frame(width: 30, height: 30)

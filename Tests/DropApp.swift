@@ -2,7 +2,7 @@ import AppKit
 
 final class Tile: NSView, NSDraggingSource {
     var source = false
-    let type = NSPasteboard.PasteboardType("local.tandem.test.tile")
+    let type = NSPasteboard.PasteboardType("local.openskydive.test.tile")
     override func draw(_ dirtyRect: NSRect) {
         NSColor.white.setFill();bounds.fill()
         (source ? NSColor.systemRed : NSColor.systemBlue).setFill()

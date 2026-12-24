@@ -50,12 +50,12 @@ final class Companion {
             quick = true
             update()
             status?.makeKeyAndOrderFront(nil)
-            NotificationCenter.default.post(name:.tandemFocusReply,object:nil)
+            NotificationCenter.default.post(name:.openskydiveFocusReply,object:nil)
         }
         if id == 2 {
             ScreenInk.shared.finish()
             quick = false
-            NotificationCenter.default.post(name:.tandemStopVoice,object:nil)
+            NotificationCenter.default.post(name:.openskydiveStopVoice,object:nil)
             conversation.close()
             session?.stop()
             dismissReply()
@@ -97,7 +97,7 @@ final class Companion {
             conversation.voice.stop()
             conversation.silence()
             if session.phase.active { session.pause() }
-            NotificationCenter.default.post(name:.tandemFocusReply,object:nil)
+            NotificationCenter.default.post(name:.openskydiveFocusReply,object:nil)
         } else if #available(macOS 26,*), session.supportsLiveTalk {
             panel.makeFirstResponder(nil)
             conversation.begin(session)
@@ -304,9 +304,9 @@ private final class ReplyPanel: NSPanel {
             if let review = session.review, review.proposal.operation == .choose,
                let choice = review.proposal.text, choice.count <= 48 {
                 cue = zh ? "准备在\(review.item.label)中选择\(choice)，请在窗口中确认。"
-                         : "Ready to select \(choice) in \(review.item.label). Please confirm in Tandem."
-            } else { cue = (zh ? "请核对下一步。" : "Review in Tandem. ") + session.caption }
-        case .sharing: cue = zh ? "请确认我可以查看的内容。" : "Check what I can see in Tandem."
+                         : "Ready to select \(choice) in \(review.item.label). Please confirm in OpenSkyDive."
+            } else { cue = (zh ? "请核对下一步。" : "Review in OpenSkyDive. ") + session.caption }
+        case .sharing: cue = zh ? "请确认我可以查看的内容。" : "Check what I can see in OpenSkyDive."
         case .paused: cue = session.question.isEmpty ? (zh ? "已暂停。" : "Paused.") : session.question
         case .finished, .unverified, .delivered:
             guard commands, !session.answer.isEmpty, session.answer.count <= 240,
@@ -329,7 +329,7 @@ private final class ReplyPanel: NSPanel {
         let normalized = normalized(text)
         let stops = ["停","停下","停止","停一下","别动","取消","结束任务","停止操作","算了","别做了","停停停",
                      "stop","stop now","stop it","cancel","cancel that","never mind","abort"]
-        let words = normalized.split(separator:" ").map(String.init).filter { !["please","请","tandem"].contains($0) }
+        let words = normalized.split(separator:" ").map(String.init).filter { !["please","请","openskydive"].contains($0) }
         return stops.contains(words.joined(separator:" ")) ||
             ((2...3).contains(words.count) && Set(words).count == 1 && stops.contains(words[0]))
     }
@@ -498,7 +498,7 @@ struct ReplyField: View {
                 .onChange(of:focused) { _,inside in
                     if inside { chat.disconnect(); chat.silence(); if session.phase.active { session.pause() } }
                 }
-                .onReceive(NotificationCenter.default.publisher(for:.tandemFocusReply)) { _ in focused = true }
+                .onReceive(NotificationCenter.default.publisher(for:.openskydiveFocusReply)) { _ in focused = true }
                 .onSubmit { chat.send(session) }
             Button { chat.send(session) } label: { Image(systemName:"arrow.up.circle.fill").font(.title2) }
                 .disabled(chat.reply.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
@@ -577,15 +577,15 @@ private struct MiniControls: View {
                 ReplyField(session:session,chat:chat).disabled(desk.manual)
             }
             Text(!chat.issue.isEmpty ? chat.issue : !voice.issue.isEmpty ? voice.issue :
-                 (voice.listening ? "Listening locally · click mic to finish" : "⌘D voice / type · Esc twice to stop · Review in Tandem"))
+                 (voice.listening ? "Listening locally · click mic to finish" : "⌘D voice / type · Esc twice to stop · Review in OpenSkyDive"))
                 .foregroundStyle(.secondary).font(.caption).lineLimit(1)
         }.padding(13).frame(width:368,height:194).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
             .onChange(of:voice.transcript) { _,words in chat.receive(words,session:session) }
-            .onReceive(NotificationCenter.default.publisher(for:.tandemStopVoice)) { _ in chat.close() }
+            .onReceive(NotificationCenter.default.publisher(for:.openskydiveStopVoice)) { _ in chat.close() }
     }
 }
 
 extension Notification.Name {
-    static let tandemFocusReply = Notification.Name("TandemFocusReply")
-    static let tandemStopVoice = Notification.Name("TandemStopVoice")
+    static let openskydiveFocusReply = Notification.Name("OpenSkyDiveFocusReply")
+    static let openskydiveStopVoice = Notification.Name("OpenSkyDiveStopVoice")
 }

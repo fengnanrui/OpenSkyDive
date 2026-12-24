@@ -1,6 +1,6 @@
 import AppKit
 
-let root = URL(fileURLWithPath: ".build/Tandem.iconset")
+let root = URL(fileURLWithPath: ".build/OpenSkyDive.iconset")
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 for width in [16, 32, 128, 256, 512] {
     for factor in [1, 2] {

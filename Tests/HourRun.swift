@@ -5,7 +5,7 @@ import WebKit
 @main enum HourRun {
     @MainActor static func main() async {
         NSApplication.shared.setActivationPolicy(.accessory)
-        let activity = ProcessInfo.processInfo.beginActivity(options:.userInitiated, reason:"Tandem hourly acceptance run")
+        let activity = ProcessInfo.processInfo.beginActivity(options:.userInitiated, reason:"OpenSkyDive hourly acceptance run")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         let s = Session()
         s.live = true

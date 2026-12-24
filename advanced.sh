@@ -51,7 +51,7 @@ drop|cross) name=DropRun;;
 *) exit 2;;
 esac
 flags=(-swift-version 5)
-if [[ $name == PortalRun ]]; then flags+=(-D TANDEM_FIXTURE); fi
+if [[ $name == PortalRun ]]; then flags+=(-D OPENSKYDIVE_FIXTURE); fi
 swiftc "${flags[@]}" -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Edge,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift "Tests/$name.swift" -o ".build/v3/$name"
 if [[ $name == PortalRun ]]; then
     file="$(mktemp .build/v3/portal.XXXXXX)"

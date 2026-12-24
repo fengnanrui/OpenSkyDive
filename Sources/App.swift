@@ -1,11 +1,11 @@
 import SwiftUI
 
 @main
-struct Tandem: App {
+struct OpenSkyDive: App {
     @NSApplicationDelegateAdaptor(LauncherController.self) private var controller
 
     var body: some Scene {
-        MenuBarExtra("Tandem",systemImage:"paperplane.fill") {
+        MenuBarExtra("OpenSkyDive",systemImage:"paperplane.fill") {
             Tray(controller:controller,session:controller.session)
         }.commands {
             CommandGroup(replacing:.newItem) {
@@ -44,6 +44,6 @@ private struct Tray: View {
         Button("Try demo") { controller.workspace(demo:true) }.disabled(session.phase.active)
         Divider()
         Text(session.hotKeysReady ? "⌃⌥⌘Space to show · ⌃⌥⌘. to stop" : "Global shortcuts unavailable")
-        Button("Quit Tandem") { NSApp.terminate(nil) }
+        Button("Quit OpenSkyDive") { NSApp.terminate(nil) }
     }
 }

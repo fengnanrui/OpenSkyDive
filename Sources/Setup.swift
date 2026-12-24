@@ -124,7 +124,7 @@ struct Setup: View {
             }
             if !screenAllowed {
                 Button("Open Screen Recording settings…") { openPrivacy("ScreenCapture") }.buttonStyle(.link)
-                Text("If already enabled, quit and reopen Tandem. After a signing change, remove the old entry and add the copy in Applications.")
+                Text("If already enabled, quit and reopen OpenSkyDive. After a signing change, remove the old entry and add the copy in Applications.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             Text("Typed demos need no permissions. Review access in System Settings → Privacy & Security. Images are optional and reviewed before use.")

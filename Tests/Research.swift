@@ -65,7 +65,7 @@ import WebKit
             printProgress()
             if s.phase == .sharing || s.phase == .reviewing { approvals += 1 }
             guard ![.sharing,.reviewing,.paused].contains(s.phase), ContinuousClock.now < deadline, s.calls <= 9
-                else { throw Problem("Unexpected approval, pause or budget reached.") }
+                else { throw Problem("Unexpected approval, pause or budget reached. \(s.question)") }
             if let view = desk.view, let url = view.url, desk.ready, s.phase == .planning, seen.insert(url).inserted {
                 if name == "compare", prices.count < 2 {
                     let category = prices.isEmpty ? "Travel" : "Mystery"

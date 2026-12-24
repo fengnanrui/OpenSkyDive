@@ -194,7 +194,7 @@ struct Note: Equatable {
     var title = ""
     var body = ""
     var scene: SceneState {
-        SceneState(app: "Tandem", window: "Practice note", controls: [
+        SceneState(app: "OpenSkyDive", window: "Practice note", controls: [
             Control(id: 1, role: "Title", label: "Title", value: title, press: false, replace: true),
             Control(id: 2, role: "Body", label: "Note", value: body, press: false, replace: true)
         ], truncated: false)

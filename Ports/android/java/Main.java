@@ -22,6 +22,8 @@ public final class Main extends Activity {
     private Button mic,practice,live,pause,stop,preview;
     private Runner runner;
     private boolean held;
+    private CheckBox extended,vision,talk;
+    private String restoredAddress;
     private SpeechRecognizer voice;
     static int dp(Context ctx,int value){return Math.round(ctx.getResources().getDisplayMetrics().density*value);}
     static GradientDrawable rounded(Context c,int color,int r) {
@@ -49,6 +51,10 @@ public final class Main extends Activity {
         EditText e=new EditText(this);e.setSingleLine(true);e.setTextSize(16);e.setHint(label);e.setText(value);
         e.setTextColor(INK);e.setHintTextColor(0xff60776e);e.setBackground(rounded(this,0xffeff4f0,14));
         e.setPadding(dp(this,14),dp(this,14),dp(this,14),dp(this,14));e.setSaveEnabled(false);return e;
+    }
+    private CheckBox option(String label){
+        CheckBox b=new CheckBox(this);b.setText(label);b.setTextColor(INK);b.setSaveEnabled(false);
+        add(options,b,4);return b;
     }
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     @Override public void onCreate(Bundle saved) {
@@ -91,18 +97,73 @@ public final class Main extends Activity {
         setup.setOnClickListener(v->options.setVisibility(options.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
         add(options,text(this,"本机指令可用「读取 标题」「点击 名称」「填写 名称=内容」「下滚 Scroll」。填写密钥后，自由描述将交给所选模型。",14),6);
         endpoint=field("HTTPS Chat Completions 地址","https://api.openai.com/v1/chat/completions");
-        model=field("模型","gpt-4.1-mini");key=field("API 密钥 · 仅本次","");
+        model=field("模型","gpt-4.1-mini");key=field("API 密钥 · 可选择加密保存","");
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         add(options,endpoint,10);add(options,model,8);add(options,key,8);
+        LinearLayout credentials=row(this);add(options,credentials,8);
+        Button store=button(this,"加密保存",false),remove=button(this,"清除配置",false);
+        part(credentials,store,1);part(credentials,remove,1);
+        store.setOnClickListener(v->{
+            try{
+                Plan.Config cfg=new Plan.Config("保存",endpoint.getText().toString(),key.getText().toString(),model.getText().toString(),false);
+                Profile.save(this,cfg);restoredAddress=cfg.endpoint;
+                state.setText("模型配置已加密保存到本机。");
+            }catch(Exception error){state.setText("保存失败，请检查地址、密钥和模型。");}
+        });
+        remove.setOnClickListener(v->{
+            try{Profile.clear(this);restoredAddress=null;key.setText("");state.setText("已清除本机保存的配置。");}
+            catch(Exception e){state.setText("移除失败，请重试。");}
+        });
+        try{
+            String[] profile=Profile.load(this);
+            if(profile!=null){endpoint.setText(profile[0]);model.setText(profile[1]);key.setText(profile[2]);restoredAddress=profile[0];}
+        }catch(Exception e){state.setText("未能恢复本机配置。请重新保存。");}
+        endpoint.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence t,int s,int c,int a){}
+            public void onTextChanged(CharSequence t,int s,int b,int n){}
+            public void afterTextChanged(android.text.Editable t){if(!t.toString().equals(restoredAddress))key.setText("");}
+        });
+        extended=option("长任务 · 最多 100 步，最长一小时");
+        vision=option("窗口读图与手势 · 每张图像发送前预览");
+        vision.setEnabled(Build.VERSION.SDK_INT>=34);
+        talk=option("对讲 · 边执行边听暂停、继续和停止");
+        talk.setEnabled(SpeechRecognizer.isOnDeviceRecognitionAvailable(this));
+        talk.setOnCheckedChangeListener((v,enabled)->{
+            if(enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},8);
+        });
+        goal.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        goal.setOnEditorActionListener((v,action,event)->{
+            if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
+            begin(false);return true;
+        });
         add(options,text(this,"操作其他应用需要开启无障碍服务。仅在你选定前台应用后读取窗口。云端会收到任务、控件名称和操作记录，请勿在私人或敏感页面使用。可随时停止或关闭服务。",14),12);
         Button settings=button(this,"前往无障碍设置",false);add(options,settings,10);
         settings.setOnClickListener(v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+    }
+    private boolean launchApp(String goal) throws Exception {
+        java.util.regex.Matcher match=java.util.regex.Pattern.compile("(?i)^(?:打开|启动|open\\s+|launch\\s+)\\s*(.{1,90})$").matcher(goal);
+        if(!match.matches())return false;
+        String name=match.group(1).trim();
+        Intent lookup=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        ComponentName found=null;
+        PackageManager pm=getPackageManager();
+        for(android.content.pm.ResolveInfo entry:pm.queryIntentActivities(lookup,0)){
+            if(!entry.activityInfo.exported || !name.equalsIgnoreCase(entry.loadLabel(pm).toString()))continue;
+            if(found!=null)throw new Exception("发现重名应用，请手动选择。");
+            found=new ComponentName(entry.activityInfo.packageName,entry.activityInfo.name);
+        }
+        if(found==null)return false;
+        state.setText("已请求打开 "+name);
+        startActivity(Intent.makeMainActivity(found));
+        return true;
     }
     private void begin(boolean local) {
         cancel();
         try {
             String task=goal.getText().toString();
+            if(!local && launchApp(task.trim()))return;
             if(local && task.trim().isEmpty())task="山间旅行";
             Plan.Config config=new Plan.Config(task,endpoint.getText().toString(),key.getText().toString(),model.getText().toString(),local);
             if(!local) {
@@ -110,6 +171,9 @@ public final class Main extends Activity {
                 if(Access.instance==null) {
                     options.setVisibility(View.VISIBLE);state.setText("操作其他应用需要你在下方了解并开启无障碍服务。");return;
                 }
+                config.extended=extended.isChecked();
+                config.vision=vision.isChecked() && config.cloud();
+                config.talk=talk.isChecked() && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
                 Access.instance.arm(config);state.setText("切换到目标应用，再在浮条确认本次范围。");return;
             }
             demo.setVisibility(View.VISIBLE);options.setVisibility(View.GONE);
@@ -177,6 +241,7 @@ public final class Main extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
+        if(code==8){if(results.length==0 || results[0]!=PackageManager.PERMISSION_GRANTED)talk.setChecked(false);return;}
         if(code==7 && results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) listen();
         else state.setText("麦克风未授权，仍可打字。");
     }

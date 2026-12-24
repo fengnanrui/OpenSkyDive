@@ -13,11 +13,12 @@ final class Plan {
     static final class Config {
         final String goal, endpoint, key, model;
         final boolean demo;
+        boolean extended,vision,talk;
         Config(String request,String address,String secret,String name,boolean practice) throws Exception {
             goal=request.trim(); demo=practice;
             endpoint=address.trim(); key=demo ? "" : secret.trim(); model=name.trim();
-            if(goal.isEmpty() || goal.length()>200 || sensitive(goal))
-                throw new Exception("请输入不含敏感内容的单行任务，最多 200 字。");
+            if(goal.isEmpty() || goal.length()>(demo?200:2000) || sensitive(goal))
+                throw new Exception("请使用不含敏感内容的单行指令，练习限 200 字，任务限 2000 字。");
             if(cloud()) {
                 URL url=new URL(endpoint);
                 if(!"https".equals(url.getProtocol()) || url.getHost().isEmpty() || url.getUserInfo()!=null ||
@@ -32,13 +33,20 @@ final class Plan {
     static boolean sensitive(String text){return secrets.matcher(text).find();}
     static final class Step {
         String op,text="",summary;
+        int[] path;
         Screen.Item item;
-        boolean review(){return "press".equals(op) || "replace".equals(op);}
-        String describe(){return op+"  “"+item.name+"”"+("replace".equals(op)?" → “"+text+"”":"");}
+        boolean review(){return "gesture".equals(op) || ("press".equals(op) && !item.navigation) || "replace".equals(op);}
+        String describe(){
+            if(path!=null)return (path.length==2?"点击":"拖动")+" · "+Arrays.toString(path);
+            return op+"  “"+item.name+"”"+("replace".equals(op)?" → “"+text+"”":"");
+        }
     }
     static Step decode(JSONObject object,Screen screen) throws Exception {
+        return decode(object,screen,false);
+    }
+    static Step decode(JSONObject object,Screen screen,boolean visual) throws Exception {
         for(Iterator<String> it=object.keys();it.hasNext();)
-            if(!Arrays.asList("operation","target","text","summary").contains(it.next())) throw new JSONException("未知字段");
+            if(!Arrays.asList("operation","target","text","summary","path").contains(it.next())) throw new JSONException("未知字段");
         Step step=new Step();
         if(!(object.get("operation") instanceof String) || !(object.get("summary") instanceof String)) throw new JSONException("格式错误");
         step.op=object.getString("operation");
@@ -46,6 +54,18 @@ final class Plan {
         if(step.summary.isEmpty() || step.summary.length()>600) throw new JSONException("结果过长或为空");
         if("done".equals(step.op)||"blocked".equals(step.op)) return step;
         if(!(object.get("target") instanceof Integer)) throw new JSONException("目标格式错误");
+        if(visual && "gesture".equals(step.op) && object.getInt("target")==0) {
+            JSONArray points=object.getJSONArray("path");
+            if(points.length()<2 || points.length()>128 || points.length()%2!=0)throw new JSONException("无效手势");
+            step.path=new int[points.length()];
+            for(int i=0;i<points.length();i++){
+                if(!(points.get(i) instanceof Integer) || points.getInt(i)<0 || points.getInt(i)>1000)throw new JSONException("坐标超限");
+                step.path[i]=points.getInt(i);
+            }
+            step.item=new Screen.Item(0,"Window","Image","",null,"gesture");
+            return step;
+        }
+        if(object.has("path"))throw new JSONException("未启用手势");
         for(Screen.Item item:screen.items)
             if(item.id==object.getInt("target") && item.ops.contains(step.op)) step.item=item;
         if(step.item==null) throw new JSONException("目标不可用");
@@ -66,6 +86,10 @@ final class Plan {
         for(int i=0;i<en.length;i++) if(en[i].equalsIgnoreCase(m.group(1)) || zh[i].equals(m.group(1))) op=en[i];
         Screen.Item target=null;
         for(Screen.Item item:screen.items) if(item.name.equalsIgnoreCase(m.group(2).trim()) && item.ops.contains(op)) {
+            if("read".equals(op) && target!=null) {
+                if(item.name.equals(m.group(2).trim()))target=item;
+                continue;
+            }
             if(target!=null)throw new JSONException("有重名控件");
             target=item;
         }
@@ -84,14 +108,25 @@ final class Plan {
         }
     }
     static String payload(Context context,Config c,Screen screen,List<String> history) throws Exception {
+        return payload(context,c,screen,history,null);
+    }
+    static String payload(Context context,Config c,Screen screen,List<String> history,String image) throws Exception {
         JSONArray items=new JSONArray();
         for(Screen.Item item:screen.items) items.put(new JSONObject().put("id",item.id).put("role",item.role)
             .put("name",item.name).put("actions",new JSONArray(item.ops)).put("empty",item.edit && item.value.isEmpty()));
-        String data=new JSONObject().put("goal",c.goal).put("history",new JSONArray(history)).put("controls",items).toString();
+        if(image!=null)items.put(new JSONObject().put("id",0).put("name","Window").put("role","Image").put("actions",new JSONArray().put("gesture")));
+        JSONArray recent=new JSONArray();
+        int start=Math.max(0,history.size()-12);
+        if(start>0)recent.put(start+" earlier attempts omitted. Verify current state.");
+        for(int i=start;i<history.size();i++)recent.put(history.get(i));
+        String data=new JSONObject().put("goal",c.goal).put("history",recent).put("controls",items).toString();
+        Object content=data;
+        if(image!=null)content=new JSONArray().put(new JSONObject().put("type","text").put("text",data))
+            .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url","data:image/jpeg;base64,"+image)));
         String prompt=read(context.getAssets().open("instructions.txt"));
         return new JSONObject().put("model",c.model).put("messages",new JSONArray()
             .put(new JSONObject().put("role","system").put("content",prompt))
-            .put(new JSONObject().put("role","user").put("content",data))).toString();
+            .put(new JSONObject().put("role","user").put("content",content))).toString();
     }
     private volatile HttpsURLConnection active;
     private volatile boolean stopped;

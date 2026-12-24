@@ -44,7 +44,7 @@ struct SavedAPI {
     func save(_ provider:Provider) throws {
         let payload=try Self.encode(provider)
         var record=query
-        record[kSecAttrLabel as String]="Tandem · API configuration"
+        record[kSecAttrLabel as String]="OpenSkyDive · API configuration"
         record[kSecValueData as String]=payload
         var status=SecItemAdd(record as CFDictionary,nil)
         if status==errSecDuplicateItem {

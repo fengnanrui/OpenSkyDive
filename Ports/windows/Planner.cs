@@ -17,19 +17,22 @@ namespace OpenSkyDive {
         public string[] actions;
         public bool empty;
         internal string identity, value;
+        internal bool safePress, nativeTab;
         internal System.Windows.Automation.AutomationElement element;
         internal bool Same(Node n) {
             return n != null && id == n.id && identity == n.identity && name == n.name &&
-                role == n.role && value == n.value && actions.SequenceEqual(n.actions);
+                role == n.role && value == n.value && safePress==n.safePress && nativeTab==n.nativeTab && actions.SequenceEqual(n.actions);
         }
     }
     internal sealed class Step {
         public string op, text, summary;
         public Node node;
+        public int[] path;
         public bool Review {
-            get { return op=="press" || op=="replace"; }
+            get { return op=="gesture" || op=="replace" || (op=="select" && !node.nativeTab) || (op=="press" && !node.safePress); }
         }
         public string Describe() {
+            if(op=="gesture")return (path.Length==2?"点击":"拖动")+" · "+String.Join(", ",path);
             return op + "  “" + node.name + "”" + (op=="replace" ? "  →  “" + text + "”" : "");
         }
     }
@@ -38,15 +41,22 @@ namespace OpenSkyDive {
         internal static bool Private(string text) {
             return secrets.IsMatch(text ?? "") || (text ?? "").Any(c => Char.IsControl(c) || Char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format);
         }
-        static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength=131072, RecursionLimit=18 }; }
-        internal static Step Decode(string raw, List<Node> nodes) {
+        static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength=3145728, RecursionLimit=18 }; }
+        internal static Step Decode(string raw, List<Node> nodes,bool visual=false) {
             var obj=Json().DeserializeObject(raw) as Dictionary<string,object>;
-            if(obj==null || obj.Keys.Any(k=>k!="operation" && k!="target" && k!="text" && k!="summary"))
+            if(obj==null || obj.Keys.Any(k=>k!="operation" && k!="target" && k!="text" && k!="summary" && k!="path"))
                 throw new InvalidDataException();
             var s=new Step {op=obj["operation"] as string, summary=obj["summary"] as string};
             if(String.IsNullOrWhiteSpace(s.summary) || s.summary.Length>600) throw new InvalidDataException();
             if(s.op=="done" || s.op=="blocked") return s;
             if(!(obj["target"] is int)) throw new InvalidDataException();
+            if(visual && s.op=="gesture" && (int)obj["target"]==0) {
+                s.node=Visual.Surface();
+                s.path=((object[])obj["path"]).Cast<int>().ToArray();
+                if(s.path.Length<2 || s.path.Length>128 || s.path.Length%2!=0 || s.path.Any(p=>p<0||p>1000))throw new InvalidDataException();
+                return s;
+            }
+            if(obj.ContainsKey("path"))throw new InvalidDataException();
             s.node=nodes.Single(n=>n.id==(int)obj["target"] && n.actions.Contains(s.op));
             if(s.op=="replace") {
                 s.text=obj["text"] as string;
@@ -62,17 +72,25 @@ namespace OpenSkyDive {
             int ix=Array.FindIndex(ops,x=>String.Equals(x,m.Groups[1].Value,StringComparison.OrdinalIgnoreCase));
             string op=ops[ix<0 ? Array.IndexOf(names,m.Groups[1].Value) : ix];
             var label=m.Groups[2].Value.Trim();
-            var item=nodes.Single(n=>n.name.Equals(label,StringComparison.OrdinalIgnoreCase) && n.actions.Contains(op));
+            var matches=nodes.Where(n=>n.name.Equals(label,StringComparison.OrdinalIgnoreCase) && n.actions.Contains(op));
+            var item=op=="read"?matches.OrderByDescending(n=>n.name==label).First():matches.Single();
             return Decode(Json().Serialize(new { operation=op,target=item.id,text=m.Groups[3].Value,summary="Local" }),nodes);
         }
-        internal static string Payload(string model,string task,List<Node> nodes,List<string> receipts) {
+        internal static string Payload(string model,string task,List<Node> nodes,List<string> receipts,string jpeg=null) {
             string prompt;
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("instructions"))
             using(var reader=new StreamReader(stream)) prompt=reader.ReadToEnd();
             var json=Json();
-            var observed=json.Serialize(new {goal=task,controls=nodes,history=receipts});
-            return json.Serialize(new {model=model,messages=new[]{
-                new{role="system",content=prompt}, new{role="user",content=observed}}});
+            var recent=receipts.Skip(Math.Max(0,receipts.Count-12)).ToList();
+            if(receipts.Count>12)recent.Insert(0,(receipts.Count-12)+" earlier steps omitted. Verify current state.");
+            var controls=nodes.ToList();
+            if(jpeg!=null)controls.Add(Visual.Surface());
+            var observed=json.Serialize(new {goal=task,controls=controls,history=recent});
+            object body=observed;
+            if(jpeg!=null)body=new object[]{new {type="text",text=observed},
+                new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+jpeg}}};
+            return json.Serialize(new {model=model,messages=new object[]{
+                new{role="system",content=prompt}, new{role="user",content=body}}});
         }
         internal static Uri Endpoint(string url) {
             var uri=new Uri(url,UriKind.Absolute);
@@ -80,17 +98,17 @@ namespace OpenSkyDive {
                 throw new InvalidDataException();
             return uri;
         }
-        internal static Step Response(string body,List<Node> nodes) {
+        internal static Step Response(string body,List<Node> nodes,bool visual=false) {
             var obj=(Dictionary<string,object>)Json().DeserializeObject(body);
             var choice=(Dictionary<string,object>)((object[])obj["choices"])[0];
-            return Decode((string)((Dictionary<string,object>)choice["message"])["content"],nodes);
+            return Decode((string)((Dictionary<string,object>)choice["message"])["content"],nodes,visual);
         }
-        internal static async Task<Step> Next(Uri endpoint,string key,string model,string task,List<Node> nodes,List<string> receipts,CancellationToken token) {
+        internal static async Task<Step> Next(Uri endpoint,string key,string model,string task,List<Node> nodes,List<string> receipts,CancellationToken token,string jpeg=null) {
             var req=(HttpWebRequest)WebRequest.Create(endpoint);
             req.AllowAutoRedirect=false;
             req.Method="POST"; req.ContentType="application/json";
             req.Headers[HttpRequestHeader.Authorization]="Bearer "+key;
-            byte[] data=Encoding.UTF8.GetBytes(Payload(model,task,nodes,receipts));
+            byte[] data=Encoding.UTF8.GetBytes(Payload(model,task,nodes,receipts,jpeg));
             req.ContentLength=data.Length;
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
                 timeout.CancelAfter(45000);
@@ -102,7 +120,7 @@ namespace OpenSkyDive {
                         var chars=new char[131073];
                         int len=await reader.ReadBlockAsync(chars,0,chars.Length);
                         if(len==chars.Length) throw new InvalidDataException();
-                        return Response(new string(chars,0,len),nodes);
+                        return Response(new string(chars,0,len),nodes,jpeg!=null);
                     }
                 }
             }

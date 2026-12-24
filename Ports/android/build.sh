@@ -13,7 +13,16 @@ out="$PWD/.build/ports"
 mkdir -p "$out" "$ANDROID_USER_HOME"
 umask 077
 keystore="$ANDROID_USER_HOME/test.p12"
-if [[ ! -f "$keystore" ]]; then
+pass=pass:android
+if [[ "$#" -gt 0 && "$1" == release ]]; then
+  keystore="$PWD/.build/signing/android-release.p12"
+  password="$PWD/.build/signing/android-release.pass"
+  if [[ ! -s "$keystore" || ! -s "$password" ]]; then
+    echo "Missing release identity in .build/signing. Refusing to sign a release with a test key." >&2
+    exit 1
+  fi
+  pass="file:$password"
+elif [[ ! -f "$keystore" ]]; then
   keytool -genkeypair -keystore "$keystore" -storepass android -alias local -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=OpenSkyDive Local Test' -noprompt
 fi
 assemble() {
@@ -29,7 +38,7 @@ assemble() {
   "$tools/d8" --min-api 31 --lib "$android" --output "$stage" "$stage/all.jar"
   (cd "$stage";zip -q app.apk classes.dex)
   "$tools/zipalign" -P 16 -f 4 "$stage/app.apk" "$stage/aligned.apk"
-  "$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --out "$out/$name.apk" "$stage/aligned.apk"
+  "$tools/apksigner" sign --ks "$keystore" --ks-pass "$pass" --out "$out/$name.apk" "$stage/aligned.apk"
   "$tools/apksigner" verify "$out/$name.apk"
   rm -rf "$stage"
   echo "Verified $out/$name.apk"

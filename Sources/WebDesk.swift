@@ -121,7 +121,7 @@ enum PublicWebTask {
     func beginSignIn() {
         guard origin != nil, view != nil, !researching else { return }
         manual = true
-        NotificationCenter.default.post(name:Notification.Name("TandemStopVoice"),object:nil)
+        NotificationCenter.default.post(name:Notification.Name("OpenSkyDiveStopVoice"),object:nil)
         selection = nil
         invalidate()
         blocked = ""
@@ -163,7 +163,7 @@ enum PublicWebTask {
 
     private func updateTitle() {
         currentSite = Self.site(view?.url) ?? origin ?? "Offline sample"
-        window?.title = (manual ? "Private sign-in · " : "Tandem Web · ") + currentSite
+        window?.title = (manual ? "Private sign-in · " : "OpenSkyDive Web · ") + currentSite
     }
 
     fileprivate func register(_ message:WKScriptMessage) {
@@ -183,8 +183,8 @@ enum PublicWebTask {
     private static let registration = #"""
     if (window !== top && parent === top && location.origin !== 'null') {
         const id = crypto.randomUUID();
-        globalThis.tandemDocument = id;
-        window.webkit.messageHandlers.tandemFrame.postMessage({id,site:location.origin});
+        globalThis.openskydiveDocument = id;
+        window.webkit.messageHandlers.openskydiveFrame.postMessage({id,site:location.origin});
     }
     """#
 
@@ -217,7 +217,7 @@ enum PublicWebTask {
 
     nonisolated static func site(_ url: URL?) -> String? {
         guard let url, let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
-        #if TANDEM_FIXTURE
+        #if OPENSKYDIVE_FIXTURE
         if url.scheme == "http" && ["127.0.0.1","localhost"].contains(host), let port = url.port {
             return "http://\(host):\(port)"
         }
@@ -239,7 +239,7 @@ enum PublicWebTask {
         origin = Self.site(url)
         researchURL = research ? url : nil
         manual = privateStart && origin != nil
-        if manual { NotificationCenter.default.post(name:Notification.Name("TandemStopVoice"),object:nil) }
+        if manual { NotificationCenter.default.post(name:Notification.Name("OpenSkyDiveStopVoice"),object:nil) }
         loginSites = auth
         frameSites = embedded
         let config = WKWebViewConfiguration()
@@ -251,7 +251,7 @@ enum PublicWebTask {
         if !frameSites.isEmpty {
             let relay = FrameRelay()
             relay.owner = self
-            config.userContentController.add(relay,contentWorld:.defaultClient,name:"tandemFrame")
+            config.userContentController.add(relay,contentWorld:.defaultClient,name:"openskydiveFrame")
             config.userContentController.addUserScript(WKUserScript(source:Self.registration,injectionTime:.atDocumentStart,
                                                                    forMainFrameOnly:false,in:.defaultClient))
         }
@@ -400,7 +400,9 @@ enum PublicWebTask {
 
     private func readControls() async throws -> SceneState {
         guard let loadingView = view else { throw Problem("Web workspace closed.") }
-        let deadline = ContinuousClock.now.advanced(by:.seconds(15))
+        // A direct public load can spend well over 15 seconds fetching assets.
+        // Wait on this exact navigation, without dispatching the click again.
+        let deadline = ContinuousClock.now.advanced(by:.seconds(researching ? 60 : 30))
         while loadingView.isLoading {
             guard view === loadingView, window?.isVisible == true else { throw Problem("Web workspace changed or closed.") }
             guard !manual else { throw SignInRequired() }
@@ -445,7 +447,7 @@ enum PublicWebTask {
         observed = token
         page = location
         let destination = (origin ?? "Offline sample") + (targetFrame.map { " → Frame " + $0.origin } ?? "")
-        return SceneState(app:"Tandem Web",window:researchURL?.absoluteString ?? destination,controls:controls,
+        return SceneState(app:"OpenSkyDive Web",window:researchURL?.absoluteString ?? destination,controls:controls,
                           truncated:result["partial"] as? Bool ?? true)
     }
 
@@ -530,9 +532,9 @@ enum PublicWebTask {
     // The isolated world holds node identities. Lookup, validation and action take
     // place in one synchronous turn. No site-provided selector or code is executed.
     private static let bridge = #"""
-    if (frameID ? (window===top || parent!==top || globalThis.tandemDocument!==frameID) : window!==top) return false;
+    if (frameID ? (window===top || parent!==top || globalThis.openskydiveDocument!==frameID) : window!==top) return false;
     if (\#(sensitiveForm)) return command==="read" ? {private:true} : false;
-    const state = globalThis.tandemNodes ||= { ids:new WeakMap(), next:1 };
+    const state = globalThis.openskydiveNodes ||= { ids:new WeakMap(), next:1 };
     const clean = s => (s||'').replace(/\s+/g,' ').trim();
     // Give repeated controls the name of their visible card, never a site-specific selector.
     function itemName(el) {

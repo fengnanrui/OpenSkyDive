@@ -83,8 +83,8 @@ enum WindowVision {
             guard let display = list.displays.first(where: { $0.frame.contains(CGPoint(x:window.frame.midX,y:window.frame.midY)) }) else {
                 throw Problem("No display contains the center of this window.")
             }
-            let tandem = list.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-            filter = SCContentFilter(display:display,excludingApplications:tandem,exceptingWindows:[])
+            let openskydive = list.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            filter = SCContentFilter(display:display,excludingApplications:openskydive,exceptingWindows:[])
             area = display.frame
         }
         var result = try await render(filter:filter, area:area,scope:scope)

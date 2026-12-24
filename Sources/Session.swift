@@ -142,7 +142,7 @@ final class Session: ObservableObject {
     var caption: String {
         if !question.isEmpty { return question }
         if !answer.isEmpty { return answer }
-        if let directOpen, phase == .reviewing { return "Review in Tandem · " + directOpen.app.name }
+        if let directOpen, phase == .reviewing { return "Review in OpenSkyDive · " + directOpen.app.name }
         if let review { return review.label }
         if phase == .paused { return "Paused · type or dictate a correction." }
         return events.last?.title ?? phase.rawValue
@@ -267,7 +267,7 @@ final class Session: ObservableObject {
                     else {
                         guard let foreground,let app=NSRunningApplication(processIdentifier:foreground.id),
                               app.bundleIdentifier==EdgeTab.bundle,app.launchDate==foreground.launched else {
-                            throw Problem("Bring the Edge tab to the front, then call Tandem again.")
+                            throw Problem("Bring the Edge tab to the front, then call OpenSkyDive again.")
                         }
                         edgeTarget=foreground
                         edge=EdgeTab(foreground,request:command)
@@ -292,7 +292,7 @@ final class Session: ObservableObject {
                             finish(.finished)
                             return
                         }
-                        guard foreground != nil else { throw Problem("Bring the window you mean to the front, then call Tandem again.") }
+                        guard foreground != nil else { throw Problem("Bring the window you mean to the front, then call OpenSkyDive again.") }
                         screenCommand = local
                     }
                     // Resolve "this window" once. Later focus changes never
@@ -300,7 +300,7 @@ final class Session: ObservableObject {
                     let here = command.range(of:#"(?i)((?:这个|当前)(?:窗口|应用|网页|页面|标签页)|往[上下](?:滚动|翻)|(?:this|current) (?:window|app|page|tab)|^scroll (?:up|down)\b)"#,options:.regularExpression) != nil
                     let first = startingFromRequest && (here || screenCommand != nil) ? foreground : target
                     if startingFromRequest && here && first == nil {
-                        throw Problem("Bring the window you mean to the front, then call Tandem again.")
+                        throw Problem("Bring the window you mean to the front, then call OpenSkyDive again.")
                     }
                     chooseFirstApp = startingFromRequest && first == nil
                     navigationRun = navigate || chooseFirstApp
@@ -825,7 +825,7 @@ final class Session: ObservableObject {
                             }
                             if let page = launch.page {
                                 log("arrow.up.forward.app","Address handed to " + launch.app.name,
-                                    page.absoluteString + "\nCheck the page in the browser. Tandem did not read it.")
+                                    page.absoluteString + "\nCheck the page in the browser. OpenSkyDive did not read it.")
                                 finish(.unverified)
                             } else {
                                 log("checkmark.circle","Verified the active app",launch.app.name)

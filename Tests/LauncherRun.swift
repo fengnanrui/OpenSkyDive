@@ -29,10 +29,10 @@ import AppKit
             session.draft = "屏幕便签 复查图表"
             session.start(entry:.typed)
             try await settle()
-            let note = try window("Tandem Note")
+            let note = try window("OpenSkyDive Note")
             guard note.frame.width>200, note.isMovableByWindowBackground, session.calls==0 else {throw Problem("Note failed")}
             Highlight.shared.show(CGRect(x:120,y:120,width:180,height:44),point:true)
-            let pointer = try window("Tandem Highlight")
+            let pointer = try window("OpenSkyDive Highlight")
             guard pointer.ignoresMouseEvents else {throw Problem("Pointer blocks user input")}
             session.draft = "清除标注"
             session.start(entry:.typed)
@@ -42,8 +42,8 @@ import AppKit
             session.draft="打开画笔"
             session.start(entry:.typed)
             try await settle()
-            let surface=try window("Tandem Drawing")
-            let tools=try window("Tandem Pen")
+            let surface=try window("OpenSkyDive Drawing")
+            let tools=try window("OpenSkyDive Pen")
             let ink=ScreenInk.shared
             guard let view=surface.contentView,ink.drawing,!surface.ignoresMouseEvents,
                   tools.frame.width>250,session.calls==0 else {throw Problem("Pen did not open locally")}
@@ -111,7 +111,7 @@ import AppKit
             }
             launcher.settings()
             try await settle()
-            let settings = try window("Tandem Settings")
+            let settings = try window("OpenSkyDive Settings")
             reopen()
             guard settings.isVisible, !bar.isVisible else { throw Problem("Duplicate entry while editing settings") }
             settings.close()
@@ -120,7 +120,7 @@ import AppKit
             print("PASS reopen preserves draft and reuses settings window")
             launcher.workspace()
             try await settle()
-            let desktop = try window("Tandem")
+            let desktop = try window("OpenSkyDive")
             desktop.miniaturize(nil)
             try await settle()
             guard desktop.isMiniaturized else { throw Problem("Could not minimize workspace") }

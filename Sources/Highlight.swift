@@ -22,7 +22,7 @@ final class Highlight {
             guard let screen = NSScreen.screens.first(where:{ $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return false }
             note?.orderOut(nil)
             let pin = NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-            pin.title = "Tandem Note"
+            pin.title = "OpenSkyDive Note"
             pin.level = .floating
             pin.isMovableByWindowBackground = true
             pin.isOpaque = false
@@ -59,7 +59,7 @@ final class Highlight {
         let rect = CGRect(x:frame.minX,y:screen.frame.maxY-frame.maxY,width:frame.width,height:frame.height)
         guard NSScreen.screens.contains(where:{ $0.frame.intersects(rect) }) else { return }
         let box = NSPanel(contentRect:rect.insetBy(dx:point ? -30 : -4,dy:point ? -30 : -4), styleMask:[.borderless,.nonactivatingPanel], backing:.buffered, defer:false)
-        box.title = "Tandem Highlight"
+        box.title = "OpenSkyDive Highlight"
         box.isOpaque = false
         box.ignoresMouseEvents = true
         box.backgroundColor = .clear

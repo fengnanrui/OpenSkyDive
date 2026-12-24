@@ -15,7 +15,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let w = NSWindow(contentRect: NSRect(x: 72,y: 100,width:430,height:490),
                  styleMask: [.titled,.closable], backing: .buffered, defer: false)
-w.title = "Tandem Lab"
+w.title = "OpenSkyDive Lab"
 let box = w.contentView!
 let handler = Handler()
 func add(_ view: NSView, _ y: CGFloat) {

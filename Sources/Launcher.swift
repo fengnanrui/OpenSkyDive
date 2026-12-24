@@ -43,8 +43,8 @@ private final class CommandPanel: NSPanel {
 }
 
 extension Notification.Name {
-    static let focusCommand = Notification.Name("TandemFocusCommand")
-    static let commandVoice = Notification.Name("TandemCommandVoice")
+    static let focusCommand = Notification.Name("OpenSkyDiveFocusCommand")
+    static let commandVoice = Notification.Name("OpenSkyDiveCommandVoice")
 }
 
 @MainActor
@@ -123,7 +123,7 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
         ScreenInk.shared.clear()
         voice.stop()
         Companion.shared.conversation.close()
-        NotificationCenter.default.post(name:.tandemStopVoice,object:nil)
+        NotificationCenter.default.post(name:.openskydiveStopVoice,object:nil)
         if session.phase.active { session.pause() }
     }
 
@@ -211,7 +211,7 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
         Companion.shared.conversation.close()
         panel?.orderOut(nil)
         let window = NSWindow(contentRect:.zero,styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        window.title = "Tandem Settings"
+        window.title = "OpenSkyDive Settings"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.contentView = NSHostingView(rootView:Setup(session:session,voice:voice,closeWindow:{ [weak window] in window?.close() }))
@@ -242,7 +242,7 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
         session.switchWorkspace(live:!demo,web:false)
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1024,height:720),
                               styleMask:[.titled,.resizable,.closable,.miniaturizable],backing:.buffered,defer:false)
-        window.title = "Tandem"
+        window.title = "OpenSkyDive"
         window.isReleasedWhenClosed = false
         window.delegate = self
         let host = NSHostingView(rootView:Workspace(session:session,voice:voice))
@@ -318,7 +318,7 @@ struct CommandBar: View {
         })
         .onReceive(NotificationCenter.default.publisher(for:.focusCommand)) { _ in focus() }
         .onReceive(NotificationCenter.default.publisher(for:.commandVoice)) { _ in dictate() }
-        .onReceive(NotificationCenter.default.publisher(for:.tandemStopVoice)) { _ in voice.stop(); chat.close() }
+        .onReceive(NotificationCenter.default.publisher(for:.openskydiveStopVoice)) { _ in voice.stop(); chat.close() }
         .onChange(of:voice.transcript) { _,words in
             if !session.phase.active { session.draft = prefix + words }
         }
@@ -338,7 +338,7 @@ struct CommandBar: View {
 
     private func focus() {
         if session.phase == .paused {
-            NotificationCenter.default.post(name:.tandemFocusReply,object:nil)
+            NotificationCenter.default.post(name:.openskydiveFocusReply,object:nil)
         } else if !session.phase.active { focused = true }
     }
 
@@ -418,7 +418,7 @@ struct CommandBar: View {
     private var result: some View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
-                Text(issue.isEmpty ? (session.answer.isEmpty ? session.caption : "Tandem") : "Voice").font(.headline).lineLimit(2)
+                Text(issue.isEmpty ? (session.answer.isEmpty ? session.caption : "OpenSkyDive") : "Voice").font(.headline).lineLimit(2)
                 Spacer()
                 Button {
                     voice.issue = ""

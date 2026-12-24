@@ -80,6 +80,23 @@ namespace OpenSkyDive {
                     Reject(()=>Planner.Decode("{\"operation\":\"press\",\"target\":981,\"summary\":\"ok\"}",final),"unknown target");
                     Reject(()=>Planner.Local("replace Draft=密码",final),"secret refusal");
                     Reject(()=>Planner.Endpoint("http://example.org/v1/chat/completions"),"plaintext refused");
+                    var twins=new List<Node>{
+                        new Node{id=1,name="Timer",actions=new[]{"read","press"}},
+                        new Node{id=2,name="TIMER",actions=new[]{"read","press"}}};
+                    Check(Planner.Local("read TIMER",twins).node.id==2,"prefer exact read label");
+                    Reject(()=>Planner.Local("press Timer",twins),"ambiguous press denied");
+                    var moved=Agent.RecentResults(new List<string>{"A","B","C","D"});
+                    moved.Add("E");
+                    Check(Agent.RecentResults(moved).SequenceEqual(new[]{"Prior window: C","Prior window: D","Prior window: E"}),"bounded handoff after two window switches");
+                    var tab=new Step{op="select",node=new Node()};
+                    Check(tab.Review,"unknown tab requires review");
+                    tab.node.nativeTab=true;
+                    Check(!tab.Review,"native tab selection needs no review");
+                    string path="{\"operation\":\"gesture\",\"target\":0,\"path\":[100,200,480,500],\"summary\":\"line\"}";
+                    Reject(()=>Planner.Decode(path,final),"gesture requires image scope");
+                    Check(Planner.Decode(path,final,true).Review,"gesture requires review");
+                    Reject(()=>Planner.Decode(path.Replace("480","1001"),final,true),"off-window gesture refused");
+                    Check(target.Protected,"password blocks optional image");
                 } finally { if(!child.HasExited) {child.CloseMainWindow(); if(!child.WaitForExit(3000)) child.Kill();} }
             }
         }

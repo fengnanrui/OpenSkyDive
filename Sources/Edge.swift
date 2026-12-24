@@ -186,7 +186,7 @@ actor EdgeTab {
 
     private func site(_ url:URL)->String? {
         guard let origin=WebDesk.site(url),!Policy.sensitive(origin) else {return nil}
-        #if TANDEM_FIXTURE
+        #if OPENSKYDIVE_FIXTURE
         if url.scheme=="http" && ["localhost","127.0.0.1"].contains(url.host) {return origin}
         #endif
         return url.scheme=="https" && url.port==nil ? origin : nil

@@ -45,12 +45,12 @@ import AppKit
                let list = windows as? [AXUIElement], list.count == 1 {
                 var title:CFTypeRef?
                 if AXUIElementCopyAttributeValue(list[0],kAXTitleAttribute as CFString,&title) == .success,
-                   (title as? String)?.contains("TandemTrial") == true { _ = app.forceTerminate() }
+                   (title as? String)?.contains("OpenSkyDiveTrial") == true { _ = app.forceTerminate() }
             }
         }
     }
     func graphic(_ index:Int) throws -> URL {
-        let file = folder.appendingPathComponent("TandemTrial-board\(index).png")
+        let file = folder.appendingPathComponent("OpenSkyDiveTrial-board\(index).png")
         let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:800,pixelsHigh:520,bitsPerSample:8,samplesPerPixel:4,
             hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
         NSGraphicsContext.saveGraphicsState()
@@ -90,7 +90,7 @@ import AppKit
         return file
     }
     func document(_ value: String) throws -> URL {
-        let file = folder.appendingPathComponent("TandemTrial-report.txt")
+        let file = folder.appendingPathComponent("OpenSkyDiveTrial-report.txt")
         try value.write(to:file,atomically:true,encoding:.utf8)
         return file
     }

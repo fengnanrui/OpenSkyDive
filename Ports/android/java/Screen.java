@@ -5,6 +5,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.net.Uri;
 import java.util.*;
 import static android.view.accessibility.AccessibilityNodeInfo.*;
 
@@ -16,6 +17,7 @@ final class Screen {
         final AccessibilityNodeInfo node;
         final Rect bounds=new Rect();
         final boolean edit;
+        boolean navigation;
         Item(int index,String title,String kind,String current,AccessibilityNodeInfo source,String... actions) {
             id=index; name=title;role=kind;value=current;node=source;
             ops.add("read");ops.addAll(Arrays.asList(actions));
@@ -24,21 +26,26 @@ final class Screen {
         }
         boolean same(Item i) {
             return id==i.id && Objects.equals(node,i.node) && name.equals(i.name) && role.equals(i.role) &&
-                value.equals(i.value) && ops.equals(i.ops) && bounds.equals(i.bounds);
+                value.equals(i.value) && ops.equals(i.ops) && bounds.equals(i.bounds) && navigation==i.navigation;
         }
     }
     final ArrayList<Item> items=new ArrayList<>();
+    final Rect area=new Rect();
     final String app;
     final int window;
-    private int remaining=240;
+    String origin="",document="";
+    boolean protectedContent;
+    private int remaining=720;
     private final long deadline=SystemClock.uptimeMillis()+3500;
     Screen(String pkg,int id) {app=pkg;window=id;}
     boolean same(Screen other) {
-        if(!app.equals(other.app) || window!=other.window || items.size()!=other.items.size())return false;
+        if(!area.equals(other.area) || !app.equals(other.app) || window!=other.window || !document.equals(other.document) ||
+            protectedContent!=other.protectedContent || items.size()!=other.items.size())return false;
         for(int i=0;i<items.size();i++) if(!items.get(i).same(other.items.get(i)))return false;
         return true;
     }
     static String str(CharSequence s){return s==null?"":s.toString().trim();}
+    private static String label(CharSequence s){return str(s).replaceAll("[\\r\\n\\t]+"," ");}
     static boolean secure(AccessibilityNodeInfo n) {
         int variation=n.getInputType() & InputType.TYPE_MASK_VARIATION;
         return n.isPassword() || variation==InputType.TYPE_TEXT_VARIATION_PASSWORD ||
@@ -47,25 +54,62 @@ final class Screen {
               (n.getInputType()&InputType.TYPE_MASK_CLASS)==InputType.TYPE_CLASS_NUMBER);
     }
     static Screen capture(AccessibilityNodeInfo root,String expected,int window) throws Exception {
+        return capture(root,expected,window,false);
+    }
+    // Legacy tab strips sometimes publish each tab as a clickable layout.
+    // Require a native tab container and exactly one selected peer.
+    private boolean nativeTab(AccessibilityNodeInfo n) {
+        if(!n.isClickable() || n.isCheckable() || n.isEditable() || !document.isEmpty())return false;
+        String role=str(n.getClassName());
+        if(role.equals("android.app.ActionBar$Tab"))return true;
+        if(!role.equals("android.widget.LinearLayout") || n.isSelected())return false;
+        AccessibilityNodeInfo row=n.getParent();
+        if(row==null)return false;
+        // Accessibility services may flatten the non-interactive inner row.
+        AccessibilityNodeInfo strip=str(row.getClassName()).equals("android.widget.HorizontalScrollView")?row:row.getParent();
+        if(strip==null || !str(strip.getClassName()).equals("android.widget.HorizontalScrollView") ||
+            !str(strip.getViewIdResourceName()).equals(app+":id/tabs") ||
+            row.getChildCount()<2 || row.getChildCount()>12)return false;
+        int selected=0;
+        for(int i=0;i<row.getChildCount();i++){
+            AccessibilityNodeInfo peer=row.getChild(i);
+            if(peer==null || (!peer.isSelected() && !peer.isClickable()) || peer.isCheckable() ||
+                !role.equals(str(peer.getClassName())))return false;
+            if(peer.isSelected())selected++;
+        }
+        return selected==1;
+    }
+    static Screen capture(AccessibilityNodeInfo root,String expected,int window,boolean visual) throws Exception {
         if(root==null || !expected.equals(str(root.getPackageName())) || window!=root.getWindowId())
             throw new Exception("已切换应用或窗口。");
-        Screen s=new Screen(expected,window);
+        Screen s=new Screen(expected,window);root.getBoundsInScreen(s.area);
         s.walk(root,0);
-        if(s.items.isEmpty())throw new Exception("没有可读取的具名控件。");
+        if(s.items.isEmpty() && !(visual && !s.protectedContent))throw new Exception("没有可读取的具名控件。");
         return s;
     }
     private void walk(AccessibilityNodeInfo n,int depth) throws Exception {
         if(n==null || --remaining<0 || depth>18 || items.size()>=60)return;
         if(SystemClock.uptimeMillis()>deadline)throw new Exception("读取窗口超时。");
-        if(n.getWindowId()!=window || !app.equals(str(n.getPackageName())) || secure(n))return;
-        String name=str(n.getContentDescription()),hint=str(n.getHintText());
-        if(Plan.sensitive(name) || Plan.sensitive(hint))return;
-        if(n.isVisibleToUser() && n.isEnabled()) {
+        if(n.getWindowId()!=window || !app.equals(str(n.getPackageName())))return;
+        if(secure(n)){protectedContent=true;return;}
+        String name=label(n.getContentDescription()),hint=label(n.getHintText());
+        if(Plan.sensitive(name) || Plan.sensitive(hint)){protectedContent=true;return;}
+        Rect bounds=new Rect();n.getBoundsInScreen(bounds);
+        String resource=str(n.getViewIdResourceName());
+        if(n.isEditable() && resource.matches(".*:id/(url_bar|url_field|search_box_text|mozac_browser_toolbar_url_view)")) {
+            document=str(n.getText());
+            Uri uri=Uri.parse(document);
+            if("https".equals(uri.getScheme()) && uri.getHost()!=null && uri.getUserInfo()==null)
+                origin=uri.getEncodedAuthority();
+            return;
+        }
+        if(n.isVisibleToUser() && n.isEnabled() && !bounds.isEmpty()) {
             boolean editable=n.isEditable();
-            if(name.isEmpty())name=editable ? hint : str(n.getText());
+            if(name.isEmpty())name=editable ? hint : label(n.getText());
             if(name.isEmpty() && n.isScrollable())name="Scroll";
             if(name.isEmpty() && editable)name="Input";
-            if(!name.isEmpty() && name.length()<=100 && !Plan.sensitive(name)) {
+            if(Plan.sensitive(name))protectedContent=true;
+            if(!name.isEmpty() && name.length()<=600 && !Plan.sensitive(name)) {
                 String current=editable && !n.isShowingHintText() && n.getText()!=null ? n.getText().toString():"";
                     if(current.length()<=200 && !Plan.sensitive(current) && (current.isEmpty() || !name.contains(current))) {
                     ArrayList<String> ops=new ArrayList<>();
@@ -74,10 +118,17 @@ final class Screen {
                     if(!editable && n.isClickable() && actions.contains(AccessibilityAction.ACTION_CLICK))ops.add("press");
                     if(n.isScrollable() && actions.contains(AccessibilityAction.ACTION_SCROLL_FORWARD))ops.add("scrollDown");
                     if(n.isScrollable() && actions.contains(AccessibilityAction.ACTION_SCROLL_BACKWARD))ops.add("scrollUp");
-                    items.add(new Item(items.size()+1,name,str(n.getClassName()),current,n,ops.toArray(new String[0])));
+                    Item item=new Item(items.size()+1,name,str(n.getClassName()),current,n,ops.toArray(new String[0]));
+                    item.navigation=nativeTab(n);
+                    items.add(item);
+                } else {
+                    protectedContent=true;
                 }
             }
         }
+        // Chromium projects offscreen rows to a zero-height rectangle. They
+        // must not use up the traversal budget before the visible section.
+        if(depth>0 && !origin.isEmpty() && bounds.isEmpty())return;
         for(int i=0;i<n.getChildCount() && remaining>0 && items.size()<60;i++)walk(n.getChild(i),depth+1);
     }
     void dispatch(Plan.Step step) throws Exception {
@@ -94,5 +145,15 @@ final class Screen {
             default:throw new Exception("操作不受支持。");
         }
         if(!fresh.node.performAction(action,args))throw new Exception("应用拒绝了操作。");
+    }
+    // Some WebViews acknowledge ACTION_CLICK without ever navigating. Choose
+    // exactly one route before dispatch; never retry an uncertain press.
+    android.graphics.Point webTap(Plan.Step step) throws Exception {
+        if(origin.isEmpty() || !"press".equals(step.op) || !"android.view.View".equals(step.item.role))return null;
+        Item fresh=items.get(step.item.id-1);
+        Rect box=fresh.bounds;
+        if(!fresh.same(step.item) || !fresh.ops.contains("press") || secure(fresh.node) ||
+            box.width()<10 || box.height()<10 || !area.contains(box))throw new Exception("网页链接没有完整显示。");
+        return new android.graphics.Point(box.centerX(),box.centerY());
     }
 }

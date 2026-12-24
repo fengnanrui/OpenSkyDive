@@ -3,7 +3,7 @@ let installedLaunch = CommandLine.arguments.last == "installed-launch"
 let installedSearch = CommandLine.arguments.last == "installed-search"
 let installed = installedLaunch || installedSearch || CommandLine.arguments.last == "installed"
 let pid = pid_t(CommandLine.arguments[1])!
-let binary = "/Tandem.app/Contents/MacOS/Tandem"
+let binary = "/OpenSkyDive.app/Contents/MacOS/OpenSkyDive"
 let build = FileManager.default.currentDirectoryPath + "/.build"
 guard let app = NSRunningApplication(processIdentifier:pid), app.bundleIdentifier == "local.tandem.mac",
       app.executableURL?.path == (installed ? "/Applications" : build) + binary,
@@ -63,7 +63,7 @@ func press(_ node:AXUIElement) {
     Thread.sleep(forTimeInterval:0.35)
 }
 func key(_ code:CGKeyCode, flags:CGEventFlags = []) {
-    // Never post a key to the global event stream or another Tandem instance.
+    // Never post a key to the global event stream or another OpenSkyDive instance.
     for down in [true,false] {
         let event = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down)!
         event.flags = flags
@@ -101,7 +101,7 @@ func submit(_ command:String) {
     key(36)
 }
 if installedSearch {
-    // Explicit online test. Only post Return to Tandem. Never grant a review.
+    // Explicit online test. Only post Return to OpenSkyDive. Never grant a review.
     func foundTerm(_ window:AXUIElement, host:String, path:String) -> Bool {
         var stack = [(window,false)]
         for _ in 0..<800 {
@@ -228,7 +228,7 @@ if installed && !installedLaunch {
 } else {
     key(31,flags:[.maskCommand,.maskShift])
 }
-let w = wait(root,"AXWindow","Tandem")
+let w = wait(root,"AXWindow","OpenSkyDive")
 _ = wait(w,"AXStaticText","Apple Intelligence")
 _ = wait(w,"AXStaticText","Accessibility allowed")
 print("PASS packaged app launched, local planner and AX access")
@@ -260,7 +260,7 @@ if web {
         press(wait(w,"AXCheckBox","I checked"))
         press(action)
     }
-    let page = wait(root,"AXWindow","Tandem Web")
+    let page = wait(root,"AXWindow","OpenSkyDive Web")
     _ = wait(page,"AXStaticText","West stock: 42",seconds:10)
     print("PASS packaged web workspace, local continuous mode and AX readback West stock: 42")
     exit(0)
@@ -289,12 +289,12 @@ press(wait(w,"AXButton","Inspect"))
 let plan = wait(w,"AXButton","Plan locally")
 Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.5)
 if installed {
-    _ = wait(w,"AXStaticText","Tandem Lab")
+    _ = wait(w,"AXStaticText","OpenSkyDive Lab")
     press(wait(w,"AXButton","Window image"))
     _ = wait(w,"AXButton","Enlarge",seconds:12)
     let image = wait(w,"AXCheckBox","Use every visible pixel")
     guard attr(image,"AXValue") as? Int == 0 else { print("Image sharing was enabled");exit(24) }
-    print("PASS installed Tandem captured and decoded the selected fixture only, image not shared")
+    print("PASS installed OpenSkyDive captured and decoded the selected fixture only, image not shared")
     press(wait(w,"AXButton","Stop"))
     guard let close = attr(w,"AXCloseButton") else {print("Missing workspace close button");exit(25)}
     press(close as! AXUIElement)
@@ -327,7 +327,7 @@ if pointer {
     exit(0)
 }
 if cross {
-    _ = wait(w,"AXStaticText","TandemTrial-board0.png")
+    _ = wait(w,"AXStaticText","OpenSkyDiveTrial-board0.png")
     press(wait(w,"AXButton","Window image"))
     let pixels = wait(w,"AXCheckBox","Use every visible pixel")
     Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.45)
@@ -339,7 +339,7 @@ if cross {
     Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.4)
     press(handoff)
     press(wait(w,"AXButton","Approve handoff"))
-    _ = wait(w,"AXStaticText","TandemTrial-report.txt",seconds:10)
+    _ = wait(w,"AXStaticText","OpenSkyDiveTrial-report.txt",seconds:10)
     let destPlan = wait(w,"AXButton","Plan locally")
     Thread.sleep(forTimeInterval:NSEvent.doubleClickInterval+0.4)
     press(destPlan)
@@ -351,7 +351,7 @@ if cross {
     press(wait(w,"AXButton","Approve replacement"))
     _ = wait(w,"AXStaticText","Approved text read back")
     guard let doc = (attr(AXUIElementCreateApplication(destination),"AXWindows") as? [AXUIElement])?.first,
-          label(doc).contains("TandemTrial-report") else {exit(8)}
+          label(doc).contains("OpenSkyDiveTrial-report") else {exit(8)}
     let body = wait(doc,"AXTextArea","WEST")
     guard attr(body,"AXValue") as? String == "WEST" else {exit(9)}
     print("PASS packaged Preview pixels → local model → approved transfer → TextEdit → independent exact readback WEST")

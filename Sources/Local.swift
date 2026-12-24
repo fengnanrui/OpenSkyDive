@@ -62,7 +62,7 @@ enum LocalModel {
     /// Prefer literal press targets in the user's order on crowded pages.
     /// Count presses, not scrolling or a prior model's description of a click.
     static func requestedPress(_ input:PlannerAPI.Input) -> Int? {
-        guard input.scene.app == "Tandem Web", input.history.first?.operation != .unverified,
+        guard input.scene.app == "OpenSkyDive Web", input.history.first?.operation != .unverified,
               !input.request.contains("User update (overrides earlier instructions)") else { return nil }
         let request = input.request
         let buttons = input.scene.controls.filter { $0.press && !$0.label.isEmpty }
@@ -162,7 +162,7 @@ enum LocalModel {
         let choosingWindow = !namedWindows.isEmpty && switchClause != nil
         let task: String
         let edge = input.scene.controls.contains { $0.edge != nil }
-        let web = input.scene.app == "Tandem Web" || edge
+        let web = input.scene.app == "OpenSkyDive Web" || edge
         let readOnly = !web && !choosingApp && !choosingWindow && input.nextApp == nil && input.transfer == nil &&
             !input.scene.controls.contains(where:{ $0.openApp == true || $0.switchWindow == true }) && asksForValue(input.request)
         if edge {

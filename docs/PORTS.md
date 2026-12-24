@@ -1,57 +1,36 @@
-# OpenSkyDive 三端使用和验收
+# OpenSkyDive 开发与验证
 
-## 当前支持
-
-| 能力 | macOS | Windows | Android |
-| --- | --- | --- | --- |
-| 原生入口 | SwiftUI 与 AppKit | WinForms | Activity 和无障碍悬浮条 |
-| 无密钥体验 | 内置演示和可用时的 Apple 本机模型 | 练习窗口、本机单条控件指令 | 练习页面、本机单条控件指令 |
-| 模型自由规划 | Apple 本机模型、Chat Completions 和 Responses | HTTPS Chat Completions | HTTPS Chat Completions |
-| 实际操作范围 | 授权窗口、跨应用切换、Edge、视觉与鼠标等 | 单一可见窗口的具名 UIA 控件 | 一个前台窗口中公开给无障碍服务的控件 |
-| 语音 | 听写与 Live Talk | Windows 单次识别，需要语音包 | 设备支持时使用本机单次识别 |
-| 暂停和停止 | 界面、快捷键与语音 | 界面，助手窗口有焦点时 Esc 停止 | 浮条按钮，切换目标窗口时结束 |
-| 模型凭据 | 可选登录钥匙串 | 当前进程内存 | 当前页面和进行中的任务 |
-
-Windows 和 Android 尚无全双工对话、视觉模型、坐标鼠标操作、跨窗口拖动、Edge 专用接口、自由绘图或小时级长任务。窗口标题变化、特殊渲染、网页跨进程控件、无名称按钮及安全输入界面都可能导致停止或读不到目标。尚未在 Windows 10、实体 Android 手机、不同厂商的无障碍服务或真实麦克风上验收新端。所有构建输出均在 `.build/` 下。源码公开不代表二进制已签发或已上架。
+三端使用各自的系统控件、授权机制和输入接口。macOS 使用 Swift，Windows 使用 C#，Android 使用 Java。Windows 与 Android 共用[模型操作协议](../Ports/shared/instructions.txt)，分别校验当前窗口和操作目标。运行安装包不需要开发工具或测试中继。
 
 ## macOS
 
-继续使用 `Tandem.app` 和 `local.tandem.mac`，以保留原有安装、签名和钥匙串的对应关系。详见[现有 macOS 说明](../README.md#启动)。可运行 `./test.sh --local-model` 验证本机模型，`./advanced.sh voice-input` 使用本机合成语音文件，不采集现场声音。常规构建用 `./build.sh` 和已有签名身份。`TANDEM_SIGNING_IDENTITY=- ./build.sh` 提供临时构建，会替换项目内的旧构建副本。临时签名不适合覆盖已授权的安装。
+在 Apple 芯片的 Mac 上，使用包含 Swift 和相应系统框架的近期 Xcode 工具链。从仓库根目录执行以下命令。
+
+```bash
+OPENSKYDIVE_SIGNING_IDENTITY=- ./build.sh
+./test.sh
+./test.sh --local-model
+./advanced.sh voice-input
+```
+
+输出为 `.build/OpenSkyDive.app`。临时签名只用于开发。更新长期使用的本机版本时，用相同证书指纹替换 `-`，保留原有内部标识符。系统仍可能重新询问权限。最低运行版本为 macOS 14。本机语言模型需要 macOS 26 或更高版本及已可用的系统模型，本机图像推理还需对应的新系统能力。
+
+`voice-input` 使用本机合成的音频文件。要测试公开网页，可在 Git 忽略的 `.env.local` 中配置 `OPENAI_API_KEY` 与 `OPENAI_MODEL`，再执行 `./research.sh stories`。此项访问公开网站并调用付费服务。不要把密钥写进源代码、测试输出或安装包。
 
 ## Windows
 
-需要 64 位 Windows 与 .NET Framework 4.8，使用系统的 C# 编译器、WinForms、UI Automation 和 System.Speech。从仓库根目录在命令提示符执行以下命令。
+在 Windows 11 的交互式桌面使用系统 .NET Framework 4.8 和 64 位 C# 编译器。从仓库根目录运行以下命令。
 
 ```bat
-Ports\windows\build.cmd
+Ports\windows\build.cmd test
 .build\ports\OpenSkyDive.exe
 ```
 
-1. 保持“本机练习”，输入短句，再按回车。第二个练习窗口会被填写、预览和回读，不访问网络。
-2. 操作其他应用时，先打开目标窗口。点击“刷新窗口”，选择标题。保证目标窗口可见且保持原有权限级别。工具不会申请管理员权限。
-3. 本机指令按控件名称精确匹配。自由描述可在“模型设置”里填写地址、模型和密钥。开启外部模型后，“共享所选窗口控件并执行”会将本次任务和该窗口的可用控件名称交给所选服务。
-4. 语音按钮只在点击后调用本机识别。练习和本机指令识别后直接执行，云端请求仍需确认分享范围。未配置识别器时可以直接打字。
-
-运行 `Ports\windows\build.cmd test` 可在交互式 Windows 会话构建并运行独立的测试窗口。需等窗口自动关闭。Windows 产物是未做发行签名的 .NET 程序。
+省略 `test` 时只构建应用和安装器，并验证安装器包含的程序版本。安装器 `.build\ports\OpenSkyDive-Setup.exe` 经确认后写入当前用户的 `%LOCALAPPDATA%\Programs\OpenSkyDive` 并创建开始菜单快捷方式。发布文件名为 `OpenSkyDive-Windows-Setup.exe`。应用不申请管理员权限。语音依赖系统中可用的识别语言和语音包。
 
 ## Android
 
-需要 Android 12 或更新系统。使用 JDK 17、Android SDK Platform 36、Build Tools 36.0.0、Bash 和 zip。在 macOS 上已验证构建，无需 Gradle。其他构建机需设置 `JAVA_HOME` 和 `ANDROID_HOME`。
-
-```bash
-Ports/android/build.sh
-```
-
-输出 `.build/ports/OpenSkyDive.apk`。脚本在 `.build/android-home` 生成本机测试证书，证书使用公开的测试口令。该证书只用于开发构建，不要把它用于正式发行、上传到公共仓库或与他人共享。清除该目录后重新生成的证书无法覆盖原测试包。
-
-1. 在授权测试设备安装 APK。选择“本机练习”可以在应用内填写并核对预览，无需任何特殊权限。
-2. 操作其他应用前，在“模型与权限”阅读数据说明，再自行选择是否进入系统无障碍设置开启 OpenSkyDive。系统可能限制侧载应用使用此功能。应用不会自动开通或尝试绕过系统限制。
-3. 输入任务，点击“选择应用”，再切换到要操作的应用。核对浮条里的包名和模型主机，按“开始”或“共享并开始”。如需结束，可按“停止”。服务关闭后无法操作其他应用。
-4. 语音入口需要系统提供本机语音识别服务和麦克风授权。识别到最终文字后进入选定应用的流程。没有本机识别器的设备仍可打字。
-
-### 模拟器验收
-
-以下命令只对自己准备的独立测试模拟器执行。`SERIAL` 替换为它的 ADB 序列号。测试 APK 与应用分开，测试用例只接受指定测试包。测试通过 Android 的 UiAutomation 加载真实节点，复用产品的 Screen、Plan 和 Runner。它不打开系统无障碍开关，也没有验证正式服务的悬浮条、系统授权界面或厂商后台保活。
+使用 JDK 17、Android SDK Platform 36、Build Tools 36.0.0、Bash 和 zip。构建机可通过 `ANDROID_HOME` 和 `JAVA_HOME` 指定已有工具。应用最低版本为 Android 12。窗口截图需要 Android 14 或更高版本。
 
 ```bash
 Ports/android/build.sh test
@@ -61,23 +40,24 @@ adb -s "$SERIAL" shell am start -S -W -n app.openskydive.checks/app.openskydive.
 adb -s "$SERIAL" shell am instrument -w app.openskydive.checks/app.openskydive.agent.Checks
 ```
 
-## Windows 和 Android 的指令边界
+先把 `SERIAL` 设为独立测试设备的序列号。测试程序只接收指定测试窗口。验证真实跨应用操作时，单独安装应用，在系统设置中按需开启其无障碍服务。操作系统可能限制侧载应用的权限。
 
-- 留空密钥使用本地模式。可用 `读取 Preview`、`点击 Preview`、`填写 Draft=山间旅行`、`下滚 Scroll` 与 `上滚 Scroll`。也支持 `read`、`press`、`replace`、`scrollDown`、`scrollUp`。控件必须存在、唯一且支持该操作。普通文本和按钮读的是可见名称，不会返回编辑框内的原文。
-- 配置完整的 HTTPS 地址，路径以 `/chat/completions` 结尾。模型需要返回单个 JSON 对象，协议见[共同提示词](../Ports/shared/instructions.txt)。最多调用 11 次，最多执行 10 步。每次仅执行当前可用的一项操作。暂停会使旧请求和待批准动作失效，恢复时重新读取。已经交给系统的动作无法撤销。
-- 操作外部应用时，读取和滚动自动执行，点击与覆盖文本需要复核。应用拒绝对密码框操作，执行前复查窗口与控件，输入后回读本地字段。按钮引起的画面变化只算观察证据，模型答复和真实业务完成情况应分别判断。
-- 默认不保存密钥，不跟随模型接口重定向。模型请求包含任务、可见标签、控件角色、能力、空值状态与历史摘要。编辑值、窗口运行时标识与截图不会作为独立字段发送。标签也可能包含私密内容，过滤规则无法识别所有敏感信息，请只在信任的模型和可分享的页面中使用。
+默认构建和 `test` 使用开发证书。发行构建执行 `Ports/android/build.sh release`，读取 `.build/signing/android-release.p12` 和 `.build/signing/android-release.pass`。缺少发行身份时会中止。请单独加密备份这两个文件，清理缓存时保留签名目录。切勿将它们提交或发布。开发签名和发行签名不能互相覆盖更新。
 
-## 真实模型复验
+## 运行边界
 
-[测试中继](../Tools/fixture_model.py)只接受独立测试应用的三个已知控件和固定任务。它在宿主机向 OpenAI 发出三次 API 请求，可能产生费用。API 密钥和模型名通过宿主机环境变量 `OPENAI_API_KEY` 与 `OPENAI_MODEL` 提供。不要在命令参数、代码或测试机填写密钥。正常运行应用不需要中继。
+Windows 和 Android 的无密钥指令使用“动作 控件名”，例如 `读取 Timer`、`填写 Draft=示例`、`点击 Preview`、`下滚 Scroll`。需目标控件提供对应动作。同名可操作控件会阻止执行。开启模型后，两端默认最多执行 20 步，长任务最多 100 步，一小时到期。每轮发送最近至多 12 条记录。换窗口前显示并沿用至多 3 条。页面标签与图像可能含有个人信息，请核对分享范围。
 
-1. Windows 先构建 `build.cmd test`，保证虚拟机和宿主机看到同一份项目目录，且 `.build/ports/fixture` 为空。宿主机运行 `python3 Tools/fixture_model.py`，再在 Windows 运行 `.build\ports\Checks.exe --model-fixture`。
-2. Android 使用新的测试模拟器，完成上面的两个 APK 安装和 Fixture 启动，保证测试应用的外部文件目录无上一次的请求与回复。宿主机运行 `python3 Tools/fixture_model.py --emulator "$SERIAL"`，再从另一终端运行 `adb -s "$SERIAL" shell am instrument -w -e fixture yes app.openskydive.checks/app.openskydive.agent.Checks`。
-3. 测试程序只对已知测试窗口执行“填写 Juniper”和“预览”，并逐步核对真实控件。每轮都将新的节点快照交给模型，最后检查模型答复与实际文本。两次复验应使用不同的空测试目录。测试不覆盖应用设置页到 HTTPS 服务的原生网络连接，不访问真实登录账号。
+界面变化只能说明观察到响应。模型给出的结论、文字回读和业务是否成功应分别判断。网页地址无法读取、跨域嵌入、内容动态刷新、权限弹窗或窗口被遮挡都可能导致任务中止。Windows 和 Android 的读图、绘制路径和自动化范围受单个窗口限制。对不可识别的按钮和手势会保留确认。
 
-## 本轮结果
+## 0.9.0 验证记录
 
-- macOS 的 159 项检查通过，包括 Apple 本机模型在大窗口中读取第 80 个控件。六项合成语音检查通过。项目内临时签名构建通过验证，未替换机器上已安装的应用。
-- Windows 11 通过 14 项常规检查。另行启动实际 EXE，调用练习按钮并读取到最终预览。Android 16 模拟器通过 17 项常规检查，并完成安装、冷启动、英文及中文预览和未授权引导。
-- 同一个云端模型分别完成两个系统的“填写、预览、回答”三步测试。Windows 输入框编号为 3，Android 为 1。中继没有将模型密钥复制到测试机。Windows 虚拟机已恢复挂起，Android 测试设备已移除。
+| 环境 | 自动检查与安装包 | 真实应用或公开网站 |
+| --- | --- | --- |
+| macOS · Apple 芯片 | 159 项检查，含本机模型读取大窗口第 80 个控件。合成语音另有 6 项通过。已检查应用签名和 DMG 完整性 | 在 Python 官网定位成功案例，4 步到达文章。网页独立回读确认标题为 Python on Arm: 2025 Update |
+| Windows 11 虚拟机 | 23 项通过。已验证安装器内程序和独立 EXE 一致，启动 EXE 完成练习并回读 | 系统计算器分三段得到 8、31、93，再以 93 为起点得到 31、24、48。Edge 在 Python 标准库文档中导航和滚动，定位 abs() 的首句说明 |
+| Android 16 临时模拟器 | 24 项通过。另用发行 APK 验证安装、同签更新、授权后的浮条、按名称启动应用、切换时钟标签和停止 | 系统时钟输入 2 分 45 秒并回读，未启动计时。系统 WebView 浏览 Python 教程，找到 for 循环示例并读出 cat 3 和 window 6 |
+
+真实模型任务使用 `gpt-6.3-astra`。Mac 通过应用的会话和网页执行逻辑直连服务，网页检查另用文档内容核实答案。Windows 和 Android 使用受限测试中继调用模型，复用了产品的规划解析、窗口读取和操作逻辑。中继只处理选定的公开页面和测试数据，密钥留在宿主机。Android 网页点击由测试驱动发送触摸事件。早期测试对链接名称和读取操作限制过窄，调整后从现场状态继续验证。
+
+上述测试不覆盖两端从正式设置页到云端服务的完整链路、Windows 实际写入开始菜单、真机麦克风、整小时连续运行、任意登录网站和所有绘图场景。请在非敏感窗口试用。

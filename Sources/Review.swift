@@ -196,7 +196,7 @@ struct SharePreview: View {
                             }
                         }
                         Button("Full display",systemImage:"display") { session.readWindow(id,scope:.display) }
-                            .help("Preview all visible apps on the target display except Tandem. Local model only.")
+                            .help("Preview all visible apps on the target display except OpenSkyDive. Local model only.")
                     }
                 }
             }.disabled(!armed)

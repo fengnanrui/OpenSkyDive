@@ -25,7 +25,7 @@ import SwiftUI
         layer.makeKeyAndOrderFront(nil)
         layer.makeFirstResponder(view)
         let bar=NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-        bar.title="Tandem Pen"
+        bar.title="OpenSkyDive Pen"
         bar.isOpaque=false
         bar.backgroundColor = .clear
         bar.hidesOnDeactivate=false
@@ -45,7 +45,7 @@ import SwiftUI
         if screen.frame==display,layer != nil {return}
         clear()
         let panel=InkPanel(contentRect:screen.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-        panel.title="Tandem Drawing"
+        panel.title="OpenSkyDive Drawing"
         panel.isOpaque=false
         panel.backgroundColor = .clear
         panel.hidesOnDeactivate=false

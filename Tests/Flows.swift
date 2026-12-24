@@ -44,7 +44,7 @@ import AppKit
         let deadline = Date().addingTimeInterval(150)
         while s.phase.active && Date() < deadline {
             if s.phase == .sharing, let scene = s.scene {
-                guard scene.window.hasPrefix("TandemTrial") else { throw Problem("Unexpected document") }
+                guard scene.window.hasPrefix("OpenSkyDiveTrial") else { throw Problem("Unexpected document") }
                 if s.activeTarget == source && s.pixels == nil {
                     if let message = s.visionError { throw Problem(message) }
                     if !s.readingImage { s.readWindow(s.shareID,scope:.window) }
@@ -64,7 +64,7 @@ import AppKit
                 // Only approve the intended data and the original project document body.
                 let routeStart = roundTrip && s.stage == 0
                 let payloadOK = routeStart ? r.proposal.text?.lowercased() == "red" : r.proposal.text == expected
-                guard payloadOK, r.scene.window.hasPrefix("TandemTrial"),
+                guard payloadOK, r.scene.window.hasPrefix("OpenSkyDiveTrial"),
                       (r.proposal.operation == .handoff && s.nextTarget == (routeStart ? source : editor)) ||
                       (s.activeTarget == editor && s.nextTarget == nil && r.proposal.operation == (append ? .append : .replace) &&
                        r.item.role == "AXTextArea" && r.item.value == initial) else {

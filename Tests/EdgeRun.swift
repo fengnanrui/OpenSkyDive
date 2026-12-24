@@ -202,7 +202,7 @@ import AppKit
                 print("PASS MDN cross-origin text")
             } else {
                 guard s.steps>=1,s.calls>=2,ScreenInk.shared.count==1,
-                      NSApp.windows.contains(where:{$0.title=="Tandem Drawing" && $0.isVisible && $0.ignoresMouseEvents})
+                      NSApp.windows.contains(where:{$0.title=="OpenSkyDive Drawing" && $0.isVisible && $0.ignoresMouseEvents})
                 else {throw Problem("Missing hover or annotation")}
                 try await Task.sleep(for:.seconds(2))
                 ScreenInk.shared.clear()
