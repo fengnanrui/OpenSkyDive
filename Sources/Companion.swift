@@ -154,6 +154,14 @@ private final class ReplyPanel: NSPanel {
     @Published private(set) var audio: Duplex?
     @Published private(set) var ready = false
     @Published private(set) var nearSpeech = false
+    @Published private(set) var silentInput = false
+    var listeningHint:String {
+        if silentInput {
+            return voice.locale.language.languageCode?.identifier=="zh" ? "未收到声音，请检查输入设备" : "No sound · check input"
+        }
+        if audio?.inputOnly==true {return "Listening · mic only"}
+        return voice.locale.language.languageCode?.identifier=="zh" ? "正在听 · 中文" : "Listening…"
+    }
     private var settling:Task<Void,Never>?
     private var interruptedApply:UUID?
     private var deadline: Task<Void,Never>?
@@ -174,6 +182,10 @@ private final class ReplyPanel: NSPanel {
         guard reply.isEmpty else { issue = "Finish or clear the current reply first."; return nil }
         silence()
         issue = ""
+        if let composer {
+            voice.locale=composer.locale
+            voice.inputOnly=composer.inputOnly
+        }
         self.commands = commands
         let duplex = Duplex()
         audio = duplex
@@ -195,17 +207,21 @@ private final class ReplyPanel: NSPanel {
     }
 
     @available(macOS 26,*)
-    private func start(_ duplex:Duplex, session:Session, offline:AVAudioFormat?) async {
+    private func start(_ duplex:Duplex, session:Session, offline:AVAudioFormat?, fallback:Bool=false) async {
         guard audio === duplex else { return }
         duplex.onVoice = { [weak self,weak duplex,weak session] speaking in
             guard let self,let duplex,self.audio === duplex else{return}
             self.nearSpeech=speaking
             session?.nearSpeech=speaking
         }
+        duplex.onSilentInput = { [weak self,weak duplex] silent in
+            guard let self,let duplex,self.audio === duplex else {return}
+            self.silentInput=silent
+        }
         duplex.onFault = { [weak self,weak duplex,weak session] reason in
             guard let self, let duplex, self.audio === duplex else { return }
             if self.ready { session?.pause() }
-            self.disconnect()
+            if let session { self.muteForTyping(session) } else { self.close() }
             self.issue = reason
         }
         duplex.onWords = { [weak self,weak session,weak duplex] text,final in
@@ -217,20 +233,31 @@ private final class ReplyPanel: NSPanel {
             self.finishTurn(session)
         }
         do {
-            try await duplex.start(locale:voice.locale,offline:offline)
+            try await duplex.start(locale:voice.locale,offline:offline,inputOnly:fallback || voice.inputOnly)
             guard audio === duplex else { duplex.stop(); return }
             guard !session.browser.manual, session.supportsLiveTalk, session.live else { disconnect(); return }
             ready = true
             if offline == nil { progress(session) }
-            deadline = Task { [weak self] in
+            deadline = Task { [weak self,weak session,weak duplex] in
                 do { try await Task.sleep(for:.seconds(600)) } catch { return }
-                self?.disconnect()
+                guard let self,let session,let duplex,self.audio === duplex else {return}
+                self.muteForTyping(session)
+                self.issue="Listening ended after 10 minutes. Tap the mic to restart."
             }
         } catch {
             duplex.stop()
             if audio === duplex {
+                // Only retry startup within the original, still-active mic
+                // request. A cancelled request or offline test never opens I/O.
+                if error is Duplex.DeviceUnavailable,offline==nil,!fallback,!voice.inputOnly,
+                   !Task.isCancelled,session.supportsLiveTalk {
+                    let direct=Duplex()
+                    audio=direct
+                    await start(direct,session:session,offline:nil,fallback:true)
+                    return
+                }
                 disconnect()
-                issue = (error as? Problem)?.message ?? "Live Talk unavailable. Check audio and dictation."
+                issue = (error as? Problem)?.message ?? "Cannot start voice input. Check your microphone and voice language in Settings."
             }
         }
     }
@@ -240,6 +267,7 @@ private final class ReplyPanel: NSPanel {
         settling=nil
         interruptedApply=nil
         nearSpeech=false
+        silentInput=false
         deadline?.cancel()
         audio?.stop()
         audio = nil
@@ -537,7 +565,7 @@ private struct MiniControls: View {
                             .foregroundStyle(chat.audio == nil ? Color.sea : .red)
                     }.disabled(voice.listening)
                         .help("Switch between voice and typing with ⌘D in this panel")
-                    Text(chat.audio == nil ? "Mic + read aloud · auto-replan" : (chat.ready ? "Listening · up to 10 min" : "Starting audio…"))
+                    Text(chat.audio == nil ? (chat.composer?.inputOnly==true ? "Mic only" : "Mic + read aloud · auto-replan") : (chat.ready ? chat.listeningHint : "Starting audio…"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

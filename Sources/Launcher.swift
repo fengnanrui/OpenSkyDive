@@ -245,7 +245,7 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
         window.title = "Tandem"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let host = NSHostingView(rootView:Workspace(session:session))
+        let host = NSHostingView(rootView:Workspace(session:session,voice:voice))
         window.contentView = host
         window.setContentSize(NSSize(width:1024,height:720))
         window.center()
@@ -354,7 +354,6 @@ struct CommandBar: View {
         }
         voice.issue = ""
         if #available(macOS 26,*), session.supportsLiveTalk {
-            chat.voice.locale = voice.locale
             chat.begin(session,commands:true)
         } else if !session.phase.active {
             prefix = session.draft + (session.draft.isEmpty ? "" : " ")
@@ -369,7 +368,7 @@ struct CommandBar: View {
 
     private var field: some View {
         let hint = chat.audio != nil && !chat.ready ? "Starting audio…" :
-            voice.finishing ? "Transcribing…" : listening ? "Listening…" : "Control computer"
+            voice.finishing ? "Transcribing…" : listening ? chat.listeningHint : "Control computer"
         return HStack(spacing:6) {
             TextField("Control computer",text:chat.audio == nil ? $session.draft : .constant(chat.reply),
                       prompt:Text(hint).foregroundColor(.white))
@@ -395,6 +394,9 @@ struct CommandBar: View {
             }.buttonStyle(.plain)
                 .accessibilityLabel(listening ? "Mute microphone" : "Dictate")
                 .help(listening ? "Mute microphone · ⌘D" : "Speak to run · ⌘D")
+                .contextMenu {
+                    if !listening {VoiceOptions(locale:$voice.locale,inputOnly:$voice.inputOnly)}
+                }
         }
         .padding(.leading,20).padding(.trailing,8)
         .frame(width:Self.width,height:Self.height)
@@ -432,7 +434,7 @@ struct CommandBar: View {
                     ScrollView { Text(verbatim:detail) }.frame(height:160)
                 }.frame(maxHeight:160).textSelection(.enabled)
             }
-            if session.needsAccess || session.phase == .failed {
+            if session.needsAccess || session.phase == .failed || !issue.isEmpty {
                 Button("Settings…",action:settings)
             }
         }.padding(16).frame(width:Self.width,alignment:.leading)

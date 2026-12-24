@@ -5,6 +5,8 @@ struct Setup: View {
     @ObservedObject var voice: Voice
     @State private var config: Provider
     @State private var pace: ActionPace
+    @State private var locale:Locale
+    @State private var inputOnly:Bool
     @State private var screenAllowed = false
     @State private var importError = false
     @Environment(\.dismiss) private var dismiss
@@ -16,6 +18,8 @@ struct Setup: View {
         self.closeWindow = closeWindow
         _config = State(initialValue: session.provider)
         _pace = State(initialValue: session.pace)
+        _locale = State(initialValue:voice.locale)
+        _inputOnly = State(initialValue:voice.inputOnly)
     }
 
     var body: some View {
@@ -98,6 +102,7 @@ struct Setup: View {
             Picker("Action speed",selection:$pace) {
                 ForEach(ActionPace.allCases,id:\.self) { pace in Text(pace.rawValue).tag(pace) }
             }.pickerStyle(.segmented)
+            VoiceOptions(locale:$locale,inputOnly:$inputOnly)
             HStack {
                 Caption("macOS permissions")
                 Spacer()
@@ -158,6 +163,8 @@ struct Setup: View {
         }
         session.provider=config
         session.pace=pace
+        voice.locale=locale
+        voice.inputOnly=inputOnly
         close()
     }
 

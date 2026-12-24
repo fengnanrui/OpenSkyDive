@@ -10,9 +10,15 @@ long) name=LongRun;;
 hour) name=HourRun;;
 portal) name=PortalRun;;
 site) name=SiteRun;;
-talk|duplex|duplex-zh|handsfree|launcher)
+talk|duplex|duplex-zh|voice-input|handsfree|launcher)
     if [[ $1 == launcher ]]; then
         name=LauncherRun
+    elif [[ $1 == voice-input ]]; then
+        mkdir -p .build/voice-input
+        say -o .build/voice-input/request.aiff -v Tingting -r 135 "打开计算器"
+        say -o .build/voice-input/clear.aiff -v Tingting -r 135 "清除标注"
+        say -o .build/voice-input/stop.aiff -v Tingting -r 140 "停止"
+        name=VoiceInputRun
     elif [[ $1 == handsfree ]]; then
         mkdir -p .build/bar
         say -o .build/bar/request.aiff -v Tingting -r 135 "打开计算器"

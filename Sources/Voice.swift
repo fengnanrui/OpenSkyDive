@@ -2,11 +2,30 @@ import AVFoundation
 import Speech
 import SwiftUI
 
+struct VoiceOptions: View {
+    @Binding var locale:Locale
+    @Binding var inputOnly:Bool
+
+    var body:some View {
+        Picker("Voice language",selection:$locale) {
+            Text("System").tag(Locale.current)
+            ForEach(["zh_CN","en_US"].filter{ Locale(identifier:$0) != Locale.current },id:\.self) { code in
+                Text(Locale.current.localizedString(forIdentifier:code) ?? code).tag(Locale(identifier:code))
+            }
+        }
+        if #available(macOS 26,*) {
+            Toggle("Mic only · no spoken replies",isOn:$inputOnly)
+                .help("Use direct microphone input when voice processing fails.")
+        }
+    }
+}
+
 @MainActor
 final class Voice: ObservableObject {
     @Published var listening = false
     @Published var finishing = false
     @Published var locale = Locale.current
+    @Published var inputOnly=false
     private var fileTask: Task<Void,Never>?
     @Published var transcript = ""
     @Published var issue = ""
@@ -39,7 +58,9 @@ final class Voice: ObservableObject {
         guard !listening, mic, speech else { return }
         issue = ""
         transcript = ""
-        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable,
+        let supported = SFSpeechRecognizer.supportedLocales().sorted { $0.identifier < $1.identifier }
+        guard let language=Dictation.matching(locale,in:supported),
+              let recognizer = SFSpeechRecognizer(locale:language), recognizer.isAvailable,
               recognizer.supportsOnDeviceRecognition else {
             issue = "Local speech recognition isn’t available for this Mac or language. Type your request."
             return

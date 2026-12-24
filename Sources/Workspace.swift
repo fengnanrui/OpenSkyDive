@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 struct Workspace: View {
     @ObservedObject var session: Session
-    @StateObject private var voice = Voice()
+    @ObservedObject var voice = Voice()
     @State private var omitted = Set<Int>()
     @State private var setup = false
     @State private var prefix = ""
@@ -205,12 +205,7 @@ struct Workspace: View {
                     }.buttonStyle(.plain)
                     Spacer()
                     Menu {
-                        Picker("Voice language",selection:$voice.locale) {
-                            Text("System").tag(Locale.current)
-                            ForEach(["en_US","zh_CN"].filter { Locale(identifier:$0) != Locale.current },id:\.self) { code in
-                                Text(Locale.current.localizedString(forIdentifier:code) ?? code).tag(Locale(identifier:code))
-                            }
-                        }
+                        VoiceOptions(locale:$voice.locale,inputOnly:$voice.inputOnly)
                         if #available(macOS 26,*) {
                             Button("Transcribe local audio…") {
                                 let panel = NSOpenPanel()
