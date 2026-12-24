@@ -161,10 +161,18 @@ enum LocalModel {
         let switchClause = input.request.range(of:"(?i)(switch to|bring .* to (the )?front|切换到|切到|切换至)",options:.regularExpression)
         let choosingWindow = !namedWindows.isEmpty && switchClause != nil
         let task: String
-        let web = input.scene.app == "Tandem Web"
+        let edge = input.scene.controls.contains { $0.edge != nil }
+        let web = input.scene.app == "Tandem Web" || edge
         let readOnly = !web && !choosingApp && !choosingWindow && input.nextApp == nil && input.transfer == nil &&
             !input.scene.controls.contains(where:{ $0.openApp == true || $0.switchWindow == true }) && asksForValue(input.request)
-        if web {
+        if edge {
+            task = """
+            Operate the current Edge tab in the user's order. Choose one action, then read the new page.
+            Use reveal for offscreen items, replace for a literal search and press for navigation, tabs or sort.
+            Selected marks the active choice. Data cells are separated by |. Answer from the observed evidence.
+            Never submit, purchase, sign in or change an account while browsing.
+            """
+        } else if web {
             task = """
             You are operating a live browser, one action per turn. The request is NOT a record of what happened.
             Only Previous steps have happened. Select the first unfinished instruction in order.
@@ -235,7 +243,7 @@ enum LocalModel {
             }
             if web {
                 let options = c.options.map { " choices=\($0)" } ?? ""
-                if c.browsing {
+                if c.browsing || c.edge != nil {
                     return "#\(c.id) \(c.label) \(c.role == "Web link" ? "" : c.value) \(c.path ?? "") \(actions.joined(separator:","))"
                 }
                 return "\(c.role) \(String(reflecting:c.label)) now=\(String(reflecting:c.value)) \(actions.joined(separator:","))\(options)"

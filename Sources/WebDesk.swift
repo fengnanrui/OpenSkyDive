@@ -215,7 +215,7 @@ enum PublicWebTask {
     var ready: Bool { window?.isVisible == true && view != nil && !view.isLoading && view.url != nil }
     private(set) var scope = UUID()
 
-    static func site(_ url: URL?) -> String? {
+    nonisolated static func site(_ url: URL?) -> String? {
         guard let url, let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
         #if TANDEM_FIXTURE
         if url.scheme == "http" && ["127.0.0.1","localhost"].contains(host), let port = url.port {

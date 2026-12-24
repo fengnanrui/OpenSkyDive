@@ -97,7 +97,7 @@ final class Companion {
             conversation.silence()
             if session.phase.active { session.pause() }
             NotificationCenter.default.post(name:.tandemFocusReply,object:nil)
-        } else if #available(macOS 26,*), session.provider.local {
+        } else if #available(macOS 26,*), session.supportsLiveTalk {
             panel.makeFirstResponder(nil)
             conversation.begin(session)
         } else {
@@ -165,7 +165,7 @@ private final class ReplyPanel: NSPanel {
     private var hearing = false
 
     private func prepare(_ session:Session, commands:Bool) -> Duplex? {
-        guard audio == nil, !voice.listening, session.live, session.provider.local,
+        guard audio == nil, !voice.listening, session.live, session.supportsLiveTalk,
               !session.browser.manual, composer?.listening != true else { return nil }
         guard reply.isEmpty else { issue = "Finish or clear the current reply first."; return nil }
         silence()
@@ -210,7 +210,7 @@ private final class ReplyPanel: NSPanel {
         do {
             try await duplex.start(locale:voice.locale,offline:offline)
             guard audio === duplex else { duplex.stop(); return }
-            guard !session.browser.manual, session.provider.local, session.live else { disconnect(); return }
+            guard !session.browser.manual, session.supportsLiveTalk, session.live else { disconnect(); return }
             ready = true
             if offline == nil { progress(session) }
             deadline = Task { [weak self] in
@@ -254,6 +254,7 @@ private final class ReplyPanel: NSPanel {
     }
 
     func progress(_ session:Session) {
+        if audio != nil && !session.supportsLiveTalk { disconnect(); return }
         guard ready, let audio, !hearing, reply.isEmpty else { return }
         let cue:String
         let zh = voice.locale.language.languageCode?.identifier == "zh"
@@ -271,8 +272,8 @@ private final class ReplyPanel: NSPanel {
                   !Policy.sensitive(session.answer) else { return }
             cue = session.answer
         case .planning where session.automatic && session.steps % 5 == 0:
-            if zh { cue = session.steps == 0 ? "正在本机处理。" : "已完成\(session.steps)步。" }
-            else { cue = session.steps == 0 ? "Working locally." : "Completed \(session.steps) steps." }
+            if zh { cue = session.steps == 0 ? "正在处理。" : "已完成\(session.steps)步。" }
+            else { cue = session.steps == 0 ? "Working." : "Completed \(session.steps) steps." }
         default: return
         }
         if previousCue != cue { previousCue = cue; audio.speak(cue) }
@@ -293,7 +294,7 @@ private final class ReplyPanel: NSPanel {
     }
 
     private func heard(_ text:String, final:Bool, session:Session) {
-        if session.browser.manual || !session.provider.local || !session.live { close(); return }
+        if session.browser.manual || !session.supportsLiveTalk || !session.live { close(); return }
         // A stop may interrupt immediately. No positive action ever runs from
         // an interim transcript, even when the recognizer pauses mid-sentence.
         if Self.isStop(text) { session.stop(); close(); return }
@@ -320,7 +321,7 @@ private final class ReplyPanel: NSPanel {
         reuseGrant = false
         collected = ""
         reply = ""
-        guard session.revision == heardRevision, session.provider.local, session.live, !session.browser.manual else { return }
+        guard session.revision == heardRevision, session.supportsLiveTalk, session.live, !session.browser.manual else { return }
         guard lastWasFinal, !command.isEmpty, !Policy.sensitive(words) else {
             issue = "Incomplete or private speech. Please try again."
             return
@@ -486,7 +487,7 @@ private struct MiniControls: View {
                 }
             if desk.manual {
                 Label("Private sign-in · microphone off",systemImage:"lock.fill").font(.caption)
-            } else if #available(macOS 26,*), session.provider.local {
+            } else if #available(macOS 26,*), session.supportsLiveTalk {
                 HStack {
                     Button {
                         if chat.audio != nil { chat.disconnect() }

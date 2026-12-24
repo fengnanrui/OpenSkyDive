@@ -41,7 +41,7 @@ import AVFoundation
             let file = try clip("correction")
             let edit = Session()
             edit.live = true
-            edit.provider.local = true
+            edit.provider = Provider(endpoint:"http://127.0.0.1:1/v1/responses",model:"offline",edgeSites:"https://example.org")
             edit.draft = "Draft"
             await chat.connect(edit,offline:file.processingFormat,commands:true)
             guard chat.ready, let partial = chat.audio else { throw Problem("No offline input for typing") }

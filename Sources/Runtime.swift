@@ -19,7 +19,7 @@ struct Runtime {
 
     mutating func remember(_ ids:[Int], from scene:SceneState) {
         for id in ids.prefix(4) {
-            guard let row = scene.controls.first(where:{ $0.id == id && $0.browsing }) else { continue }
+            guard let row = scene.controls.first(where:{ $0.id == id && ($0.browsing || $0.edge != nil) }) else { continue }
             let fact = [row.label,row.value,row.path ?? ""].filter{ !$0.isEmpty }.joined(separator:" · ")
             guard !Policy.sensitive(fact) else { continue }
             let entry = "\(scene.window) — \(fact.prefix(300))"
@@ -54,7 +54,7 @@ struct Runtime {
         let verified: Bool
         if last.proposal.operation == .openApp {
             verified = activatedApp != nil && activatedApp == observed && scene.app == observed?.name
-        } else if last.item.browsing && last.proposal.operation == .press {
+        } else if last.item.edge != nil || (last.item.browsing && last.proposal.operation == .press) {
             verified = visited
         } else {
             verified = ResultCheck.verified(last, after:scene)

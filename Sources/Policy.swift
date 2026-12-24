@@ -38,6 +38,11 @@ enum Policy {
         }
         let serious = (p.operation == .expand ? c.label : label).range(of: "(?i)(send|post|publish|confirm|save|delete|erase|remove|pay|buy|purchase|transfer|submit|order|share|upload|checkout|install|close|quit|trash|accept|approve|continue|allow|发送|删除|保存|付款|支付|提交|发布|购买|转账|清空|同意|确认|允许)", options: .regularExpression) != nil
         let publicLink = c.browsing && c.role == "Web link" && p.operation == .press
+        if c.edge != nil && (p.operation == .press || p.operation.writesText) {
+            let restricted = #"\b(?:cart|logout|log out|sign out|sign in|download|subscribe|reset|authorize|add|cancel|disable|enable|change password|disconnect)\b|购物车|注销|登录|下载|订阅|授权|禁用"#
+            if c.edge == .other || serious || label.lowercased().range(of:restricted,options:.regularExpression) != nil ||
+                (p.operation.writesText && !c.value.isEmpty) {return .consequential}
+        }
         let modifiesControl = [.choose, .dragAcross, .handoff, .check, .uncheck, .setSlider, .openApp, .switchWindow].contains(p.operation) || p.operation.pointer || (c.role.hasPrefix("Web ") && (p.operation.writesText || (p.operation == .press && !publicLink)))
         return modifiesControl || serious || (p.operation.writesText && !c.value.isEmpty) ? .consequential : .regular
     }

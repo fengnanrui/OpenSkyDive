@@ -22,7 +22,7 @@ if [[ ${1:-} == installed || ${1:-} == installed-launch || "${1:-}" == installed
 fi
 if [[ ${1:-} == cross ]]; then
     mkdir -p .build/flows
-    swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/{WorkApps,PackagedFlow}.swift -o .build/flows/packaged
+    swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Edge,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/{WorkApps,PackagedFlow}.swift -o .build/flows/packaged
     exec .build/flows/packaged
 fi
 .build/check/Lab &

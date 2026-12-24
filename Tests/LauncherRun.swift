@@ -26,6 +26,30 @@ import AppKit
             session.draft = "Open https://example.org in Safari"
             bar.setFrameOrigin(NSPoint(x:area.minX + 6,y:area.minY + 7))
             let compact = bar.frame
+            session.draft = "屏幕便签 复查图表"
+            session.start(entry:.typed)
+            try await settle()
+            let note = try window("Tandem Note")
+            guard note.frame.width>200, note.isMovableByWindowBackground, session.calls==0 else {throw Problem("Note failed")}
+            Highlight.shared.show(CGRect(x:120,y:120,width:180,height:44),point:true)
+            let pointer = try window("Tandem Highlight")
+            guard pointer.ignoresMouseEvents else {throw Problem("Pointer blocks user input")}
+            session.draft = "清除标注"
+            session.start(entry:.typed)
+            try await settle()
+            guard !note.isVisible,!pointer.isVisible else {throw Problem("Leftover annotation")}
+            print("PASS typed note, click-through pointer and clear")
+            session.draft = "Open https://example.org in Safari"
+            session.start()
+            try await settle()
+            guard session.phase == .reviewing,let escape=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:bar.windowNumber,context:nil,characters:"\u{1b}",
+                    charactersIgnoringModifiers:"\u{1b}",isARepeat:false,keyCode:53) else {throw Problem("No stop target")}
+            bar.sendEvent(escape)
+            try await settle()
+            guard session.phase == .stopped,session.steps==0 else {throw Problem("Esc failed")}
+            print("PASS Esc stops a pending action in the command bar")
+            session.draft = "Open https://example.org in Safari"
             session.start()
             try await settle()
             guard session.phase == .reviewing, bar.frame.width > compact.width, area.contains(bar.frame) else {

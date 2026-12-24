@@ -394,6 +394,15 @@ struct Tests {
                   "unknown operation blocked")
         try check(rejects { _ = try PlannerAPI.decode(Data("bad".utf8)) }, "malformed provider reply blocked")
         let responsesProvider = Provider(endpoint:Provider.responsesEndpoint,model:Provider.responsesModel,key:"synthetic-test")
+        let customAPI=Provider(endpoint:"https://gateway.example.org/v1/chat/completions",model:"custom-model",
+                               key:"example-only",allowPublicWeb:true,edgeSites:"https://example.org")
+        let restoredAPI=try SavedAPI.decode(SavedAPI.encode(customAPI))
+        try check(restoredAPI.endpoint==customAPI.endpoint && restoredAPI.key==customAPI.key &&
+                  restoredAPI.model==customAPI.model && !restoredAPI.local && restoredAPI.trustedEdgeSites.isEmpty &&
+                  !restoredAPI.allowPublicWeb,"custom API restores endpoint and key together without site grants")
+        try check(rejects { _ = try SavedAPI.encode(Provider(endpoint:"http://example.org/api",key:"example-only")) } &&
+                  rejects { _ = try SavedAPI.decode(Data("bad".utf8)) } &&
+                  rejects { _ = try SavedAPI.encode(Provider()) },"reject corrupt, insecure or keyless saved configuration")
         let native = try PlannerAPI.request(for:input,provider:responsesProvider)
         let packetJSON = try JSONSerialization.jsonObject(with:native.httpBody!) as! [String:Any]
         try check(!responsesProvider.allowPublicWeb && packetJSON["store"] as? Bool == false &&
@@ -408,6 +417,27 @@ struct Tests {
                       "no dispatch on Responses \(bad)")
         }
         let site = "https://example.org/library/"
+        try check(EdgeKind.current("在 Edge 当前标签页中读取价格") && EdgeKind.current("Sort this table by region") &&
+                  EdgeKind.current("把表格按总额排序") && !EdgeKind.current("用 Edge 打开 YouTube 搜索框") &&
+                  EdgeKind.address("Use Edge to open \(site) and find the title")?.absoluteString==site &&
+                  !EdgeKind.current("打开计算器") && EdgeKind.address("用 Edge 打开 \(site) 找出第一篇文章")?.absoluteString==site,
+                  "current tab and explicit Edge address route without an isolated browser")
+        let grants = Provider(edgeSites:"https://example.org/, http://no.test https://x.test:99 https://user@site.test https://deny.test/path https://q.test/?p=1")
+        try check(grants.trustedEdgeSites == ["https://example.org"],"only exact HTTPS origins qualify")
+        func allowsEdge(_ kind:EdgeKind,_ label:String,_ query:String?=nil,_ value:String="") throws -> Bool {
+            let widget=Control(id:7,role:"Edge widget",label:label,value:value,press:query==nil,replace:query != nil,edge:kind)
+            let root=SceneState(app:"Microsoft Edge",window:"https://example.org",controls:[widget],truncated:false)
+            let p=Proposal(operation:query==nil ? .press : .replace,target:7,text:query,summary:"Do it")
+            let risk=try Policy.check(p,widget,in:root)
+            return EdgeKind.permits(Review(risk:risk,proposal:p,item:widget,scene:root),request:"Filter by North")
+        }
+        try check(try allowsEdge(.sort,"Sort names") && allowsEdge(.search,"Search","North") &&
+                  !allowsEdge(.search,"Search","South") && !allowsEdge(.search,"Search","North","Old") &&
+                  !allowsEdge(.other,"Looks safe") && !allowsEdge(.tab,"Delete record") && !allowsEdge(.link,"Sign out"),
+                  "Edge restricts automatic actions to browsing and literal empty-field queries")
+        let widget=Control(id:7,role:"Edge tab",label:"News",value:"",press:true,replace:false,edge:.tab)
+        let decodedWidget=try JSONDecoder().decode(Control.self,from:JSONEncoder().encode(widget))
+        try check(decodedWidget.edge==nil,"a serialized row cannot authorize an Edge action")
         try check(PublicWebTask.start("在 \(site) 比较两篇文章")?.absoluteString == site &&
                   PublicWebTask.start("https://example.org read the first story")?.absoluteString == "https://example.org/" &&
                   PublicWebTask.start("Open \(site) and find a diagram")?.absoluteString == site,

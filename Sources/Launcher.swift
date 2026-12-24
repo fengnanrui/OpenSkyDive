@@ -58,6 +58,18 @@ final class LauncherController: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     func applicationDidFinishLaunching(_ notification:Notification) {
         session.provider.local = LocalModel.available
+        // Only the app bundle restores the user's saved default. Command-line
+        // test tools never inherit a real model or a Keychain authorization.
+        if Bundle.main.bundleIdentifier=="local.tandem.mac" {
+            do {
+                if let saved=try SavedAPI.standard.load() {
+                    session.provider=saved
+                    session.savedAPI=true
+                }
+            } catch {
+                session.keychainIssue="Could not restore the saved API. Check Keychain access or save it again."
+            }
+        }
         session.live = true
         session.presentCue = Highlight.shared.present
         remember(NSWorkspace.shared.frontmostApplication)
@@ -336,7 +348,7 @@ struct CommandBar: View {
             return
         }
         voice.issue = ""
-        if #available(macOS 26,*), session.provider.local {
+        if #available(macOS 26,*), session.supportsLiveTalk {
             chat.voice.locale = voice.locale
             chat.begin(session,commands:true)
         } else if !session.phase.active {
@@ -430,7 +442,7 @@ struct CommandBar: View {
                 }
                 Text(session.phase.rawValue).font(.headline)
                 Spacer()
-                if #available(macOS 26,*), session.provider.local {
+                if #available(macOS 26,*), session.supportsLiveTalk {
                     Button(action:dictate) {
                         Image(systemName:chat.audio == nil ? "mic" : "stop.circle.fill")
                             .foregroundStyle(chat.audio == nil ? Color.primary : Color.red)
@@ -453,9 +465,11 @@ struct CommandBar: View {
                     .id(session.shareID).frame(height:490)
             } else if session.phase == .paused {
                 if !session.question.isEmpty { Text(session.question) }
-                ReplyField(session:session,chat:chat)
             } else {
                 Text(session.caption).lineLimit(2).foregroundStyle(.secondary)
+            }
+            if session.phase == .paused || (session.usingEdge && [.planning,.observing,.applying].contains(session.phase)) {
+                ReplyField(session:session,chat:chat)
             }
         }.padding(16)
             .frame(width:session.directOpen != nil ? 448 : session.review != nil || session.phase == .sharing ? 620 : 370)

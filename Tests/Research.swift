@@ -11,6 +11,7 @@ import WebKit
     ]
 
     static func run(_ name:String, _ s:Session) async throws {
+        s.isolatedResearch = true
         if name == "privacy" {
             // No secret, no model and no approval. Load the real site, then
             // check that a preview cannot grant access once it has expired.

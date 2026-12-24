@@ -54,6 +54,8 @@ final class Session: ObservableObject {
     @Published var hotKeysReady = false
     @Published var live = false
     @Published var provider = Provider()
+    @Published var savedAPI = false
+    @Published var keychainIssue = ""
     @Published var target: Target?
     @Published var pace = ActionPace.balanced
     @Published var extended = false
@@ -68,6 +70,16 @@ final class Session: ObservableObject {
     private lazy var workspaceBrowser = WebDesk()
     lazy var researchBrowser = WebDesk()
     private(set) var researching = false
+    private var edge:EdgeTab?
+    private var edgeStart:URL?
+    private var edgeTarget:Target?
+    var usingEdge:Bool { edge != nil || edgeStart != nil }
+    private var edgeOrigin:String?
+    private var edgeSingleShare = false
+    var supportsLiveTalk:Bool {
+        provider.local || usingEdge || (!phase.active && !provider.trustedEdgeSites.isEmpty)
+    }
+    var isolatedResearch = false
     var browser: WebDesk { researching ? researchBrowser : workspaceBrowser }
     @Published private(set) var dropPair: DropPair?
     @Published private(set) var dropWindows = [DropWindow]()
@@ -135,8 +147,8 @@ final class Session: ObservableObject {
         if phase == .paused { return "Paused · type or dictate a correction." }
         return events.last?.title ?? phase.rawValue
     }
-    /// Only a live local turn may re-use the prior continuous grant. The next
-    /// observation still checks document, scope and control visibility.
+    /// A correction remains scoped to this task. Edge resume also checks the
+    /// tab and origin before allowing any subsequent model input.
     func redirect(_ words:String, continueLocal:Bool = false, entry:Entry = .workspace) throws {
         let update = words.trimmingCharacters(in:.whitespacesAndNewlines)
         let context = question.isEmpty ? "" : "\nPrevious model question (context only): " + String(reflecting:question)
@@ -237,7 +249,26 @@ final class Session: ObservableObject {
                 guard !Policy.sensitive(command) else { throw Problem("Remove sensitive information from your request.") }
                 connection = provider
                 webRun = webMode
-                if self.entry != .workspace, !workspaceBrowser.manual, let url = PublicWebTask.start(command) {
+                let address = EdgeKind.address(command)
+                let currentEdge = foreground.flatMap { NSRunningApplication(processIdentifier:$0.id) }?.bundleIdentifier == EdgeTab.bundle
+                if self.entry != .workspace, !workspaceBrowser.manual, !isolatedResearch,
+                   address != nil || (EdgeKind.current(command) && (currentEdge || command.localizedCaseInsensitiveContains("edge"))) {
+                    guard Access.granted else {
+                        needsAccess = true
+                        throw Problem("Allow Accessibility to use the current Edge tab.")
+                    }
+                    try connection.validate()
+                    if let address { edgeStart=address }
+                    else {
+                        guard let foreground,let app=NSRunningApplication(processIdentifier:foreground.id),
+                              app.bundleIdentifier==EdgeTab.bundle,app.launchDate==foreground.launched else {
+                            throw Problem("Bring the Edge tab to the front, then call Tandem again.")
+                        }
+                        edgeTarget=foreground
+                        edge=EdgeTab(foreground)
+                    }
+                    log("globe","Microsoft Edge · " + connection.display,address?.absoluteString ?? "Current tab")
+                } else if isolatedResearch, self.entry != .workspace, !workspaceBrowser.manual, let url = PublicWebTask.start(command) {
                     try connection.validate()
                     researching = true
                     webRun = true
@@ -440,14 +471,19 @@ final class Session: ObservableObject {
             return
         }
         if continuous {
-            guard (canContinueLocally || researching), omitted.isEmpty, !pointer, !includePixels else {
-                visionError = "Continuous mode needs a local observation or an isolated public page."
+            guard (canContinueLocally || researching || usingEdge), omitted.isEmpty, !pointer, !includePixels else {
+                visionError = "Continuous mode needs a local observation, an Edge tab or an isolated public page."
                 return
             }
             automatic = true
             authorizedWindow = scene.window
             authorizedPage = webRun ? browser.scope : nil
-            log("play.circle",researching ? "Continuous · public pages only" : "Continuous · local controls only",scene.app + " / " + scene.window)
+            log("play.circle",usingEdge ? "Continuous · selected Edge tab" : researching ? "Continuous · public pages only" : "Continuous · local controls only",scene.app + " / " + scene.window)
+        }
+        if usingEdge {
+            activity=DesktopActivity()
+            edgeSingleShare = !continuous
+            if !continuous { automatic=false; authorizedWindow=nil }
         }
         log("network", "Approved this observation", connection.destination)
         proceed(using: scene, visual: visualText, omitted: omitted, image:pixels, pointer:pointer)
@@ -469,7 +505,7 @@ final class Session: ObservableObject {
         guard phase == .reviewing, let review, id == review.id,
               review.risk != .consequential || confirmed else { return }
         log("checkmark.shield", "Approved", review.label)
-        if review.proposal.operation == .openApp { activity = DesktopActivity() }
+        if review.proposal.operation == .openApp || usingEdge { activity = DesktopActivity() }
         proceed(applying: review)
     }
 
@@ -486,7 +522,8 @@ final class Session: ObservableObject {
             interrupt()
             phase = .paused
         }
-        log("pause.fill", "Pause requested", "Resume checks the target and asks again before sharing.")
+        log("pause.fill", "Pause requested", usingEdge ? "Resume checks the Edge tab and its site permission." :
+            "Resume checks the target and asks again before sharing.")
     }
 
     func signIn() {
@@ -498,6 +535,15 @@ final class Session: ObservableObject {
     func resume() {
         guard phase == .paused, !webRun || !browser.manual else { return }
         question = ""
+        if usingEdge {
+            activity=DesktopActivity()
+            // A deliberate resume can reuse the configured site grant. The
+            // driver still validates the pinned tab before returning any text.
+            if !edgeSingleShare, let edgeOrigin,connection.local || connection.trustedEdgeSites.contains(edgeOrigin) || authorizedWindow==edgeOrigin {
+                automatic=true
+                authorizedWindow=edgeOrigin
+            }
+        }
         log("play.fill", "Resumed")
         proceed()
     }
@@ -554,6 +600,11 @@ final class Session: ObservableObject {
         entry = .workspace
         activity = nil
         webRun = false
+        edge=nil
+        edgeStart=nil
+        edgeTarget=nil
+        edgeOrigin=nil
+        edgeSingleShare=false
         if researching {
             if end == .stopped || end == .failed || end == .blocked { researchBrowser.clear() }
             researching = false
@@ -651,7 +702,34 @@ final class Session: ObservableObject {
         let token = revision
         phase = approved != nil ? .applying : (shared != nil ? .planning : .observing)
         task = Task {
+            // Yield promptly even while waiting for a slow model. Dispatch
+            // also checks activity at the final accessibility call.
+            let monitor:Task<Void,Never>? = usingEdge && shared != nil ? Task { [weak self = self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for:.milliseconds(120)) } catch { return }
+                    guard let self, self.revision==token, self.phase == .planning else { return }
+                    if self.activity?.changed == true {
+                        self.question="Input detected. Check the Edge tab, then resume or give a correction."
+                        self.pause()
+                        return
+                    }
+                }
+            } : nil
+            defer { monitor?.cancel() }
             do {
+                if let address=edgeStart,edge==nil {
+                    guard let app=AppChoice.suggested().first(where:{$0.id==EdgeTab.bundle}) else {
+                        throw Problem("Microsoft Edge is unavailable.")
+                    }
+                    guard activity?.changed != true else {throw EdgeInterruption()}
+                    phase = .applying
+                    let target=try await app.open(page:address)
+                    try Task.checkCancellation()
+                    edgeStart=nil
+                    edgeTarget=target
+                    edge=EdgeTab(target,startingURL:address)
+                    phase = .observing
+                }
                 if entry != .workspace, chooseFirstApp, directOpen == nil, approved == nil,
                    calls == 0, DirectOpen.followUp(request) {
                     guard let foreground, let browser = DirectOpen.frontBrowser(foreground,apps:allowedApps),
@@ -694,6 +772,8 @@ final class Session: ObservableObject {
                         log("arrow.right","Drag dispatched · inspect the destination",pair.window.name)
                         finish(.unverified)
                         return
+                    } else if let edge {
+                        try await edge.apply(approved,activity:activity)
                     } else if webRun {
                         try await browser.apply(approved)
                     } else if change.operation == .handoff {
@@ -754,7 +834,21 @@ final class Session: ObservableObject {
                 let snapshot: SceneState
                 if let shared { snapshot = shared }
                 else {
-                    if webRun {
+                    var edgeReceipt=false
+                    if let edge {
+                        guard activity?.changed != true else {throw EdgeInterruption()}
+                        let observation=try await edge.observe(after:runtime.pending)
+                        try Task.checkCancellation()
+                        guard activity?.changed != true else {throw EdgeInterruption()}
+                        edgeReceipt=observation.verified
+                        edgeOrigin=observation.origin
+                        snapshot=observation.scene
+                        if calls==0 && steps==0 && entry != .workspace &&
+                            (connection.local || connection.trustedEdgeSites.contains(observation.origin)) {
+                            automatic=true
+                            authorizedWindow=snapshot.window
+                        }
+                    } else if webRun {
                         snapshot = try await browser.observe(waitForUpdates:longRun && automatic)
                     } else if let selected {
                         if navigationRun, let native = desktop as? Desktop { await native.allowWindows(run) }
@@ -768,7 +862,7 @@ final class Session: ObservableObject {
                     }
                     try Task.checkCancellation()
                     let rebuilt = webRun && browser.hasRebuiltSelection(runtime.pending,in:snapshot)
-                    let visit = researching && browser.verifiedVisit(runtime.pending)
+                    let visit = edgeReceipt || (researching && browser.verifiedVisit(runtime.pending))
                     if researching && ((calls == 0 && steps == 0 && entry != .workspace &&
                         (connection.local || connection.allowPublicWeb)) || (automatic && visit)) {
                         automatic = true
@@ -851,7 +945,7 @@ final class Session: ObservableObject {
                     log("eye", "Observed \(snapshot.window.isEmpty ? snapshot.app : snapshot.window)",
                         "\(snapshot.controls.count) controls" + (snapshot.truncated ? " · Partial view" : ""))
                     if automatic && (snapshot.window != authorizedWindow ||
-                        (webRun ? browser.scope != authorizedPage : snapshot.truncated)) {
+                        (webRun ? browser.scope != authorizedPage : !usingEdge && snapshot.truncated)) {
                         automatic = false
                         log("pause.circle","Observation scope changed. Review again.")
                     }
@@ -860,14 +954,14 @@ final class Session: ObservableObject {
                         proceed(using:snapshot)
                         return
                     }
-                    if selected != nil || navigationRun || webRun {
+                    if selected != nil || navigationRun || webRun || usingEdge {
                         guard calls < maxCalls else { throw Problem("Model call limit reached.") }
                         shareID = UUID()
                         phase = .sharing
                         // A command bar request may use the local, scoped control
                         // list. Never infer permission for cloud, images,
                         // other documents or navigation outside this scope.
-                        if entry != .workspace && connection.local && !navigate && !webRun &&
+                        if entry != .workspace && connection.local && !navigate && !webRun && !usingEdge &&
                             (calls == 0 || (chooseFirstApp && calls == 1 && approved?.proposal.operation == .openApp)) {
                             if activity?.changed == true {
                                 returnToInput()
@@ -892,16 +986,26 @@ final class Session: ObservableObject {
                     proposal = try practice.next(in: snapshot)
                 } else {
                     guard calls < maxCalls else { throw Problem("Model call limit reached.") }
+                    if let edge {
+                        try await edge.check()
+                        try Task.checkCancellation()
+                        guard activity?.changed != true else {throw EdgeInterruption()}
+                    }
                     calls += 1
                     var input = runtime.input(request:request,snapshot:snapshot,plan:goalPlan,visual:visual,omitted:omitted,next:nextTarget,image:image)
                     input.allowPointer = pointer ? true : nil
                     var next = try await plan(input, connection)
                     try Task.checkCancellation()
-                    if researching {
+                    if let edge {
+                        try await edge.check()
+                        try Task.checkCancellation()
+                        guard activity?.changed != true else {throw EdgeInterruption()}
+                    }
+                    if researching || usingEdge {
                         if let ids = next.evidence { runtime.remember(ids,from:input.scene) }
                         // Expose the selected link and observe it again before following it.
-                        if next.operation == .press, next.text == nil, next.points == nil,
-                           input.scene.controls.contains(where:{ $0.id == next.target && $0.press && $0.reveal == true }) {
+                        if (next.operation == .press && next.text == nil || usingEdge && next.operation == .replace), next.points == nil,
+                           input.scene.controls.contains(where:{ $0.id == next.target && ($0.press || $0.replace) && $0.reveal == true }) {
                             next = Proposal(operation:.reveal,target:next.target,summary:next.summary,plan:next.plan)
                         }
                     }
@@ -930,11 +1034,14 @@ final class Session: ObservableObject {
                     return
                 }
                 let decision = try runtime.review(proposal,item:item,scene:snapshot,live:practice == nil)
-                if automatic && Policy.automatic(decision,web:webRun) {
+                if automatic && (usingEdge ? EdgeKind.permits(decision,request:request) : Policy.automatic(decision,web:webRun)) {
                     log("forward","Auto · " + decision.label,proposal.summary)
+                    if usingEdge, let frame=item.frame,item.reveal != true,let edgeTarget {
+                        _ = presentCue?(.mark(item.label),frame,edgeTarget)
+                    }
                     try await Task.sleep(for:pace.delay)
                     try Task.checkCancellation()
-                    if !webRun && [CGEventType.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel,.mouseMoved].contains(where:{
+                    if !webRun && !usingEdge && [CGEventType.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel,.mouseMoved].contains(where:{
                         CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0) < 0.6
                     }) {
                         log("hand.raised","Input detected · returning control")
@@ -949,6 +1056,15 @@ final class Session: ObservableObject {
                 phase = .reviewing
             } catch {
                 guard token == revision else { return }
+                if error is EdgeInterruption, idleAfterApply == nil {
+                    question="Input detected. Check the Edge tab, then resume or give a correction."
+                    interrupt()
+                    entry = .workspace
+                    automatic=false
+                    phase = .paused
+                    log("hand.raised","Edge paused · control returned to you")
+                    return
+                }
                 if error is PageBusy && phase == .observing {
                     question = "The page is still busy. Resume when it’s ready to check the result."
                     pause()
@@ -965,7 +1081,7 @@ final class Session: ObservableObject {
                     return
                 }
                 if idleAfterApply != nil {
-                    if directOpen != nil && steps > 0 {
+                    if edgeStart != nil || (directOpen != nil && steps > 0) {
                         log("eye","Opening was already sent. Check the browser before trying again.")
                         finish(idleAfterApply == .stopped ? .stopped : .unverified)
                     } else if error is CancellationError {

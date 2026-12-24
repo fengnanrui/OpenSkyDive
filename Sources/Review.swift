@@ -205,8 +205,12 @@ struct SharePreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(session.provider.local ? "Use this observation on device?" : continuous ? "Share public pages for this task?" : "Share this observation once?", systemImage: "network").font(.headline)
-            if session.researching && omitted.isEmpty {
+            Label(session.provider.local ? "Use this observation on device?" : session.usingEdge ? "Share text from \(scene.window)?" : continuous ? "Share public pages for this task?" : "Share this observation once?", systemImage: "network").font(.headline)
+            if session.usingEdge && omitted.isEmpty {
+                Text(session.provider.local ? "Allow for task lets the local model browse this tab on this site." :
+                       "Allow for task shares updated text from this Edge tab on this site, including signed-in content, and permits low-risk browsing until the task ends.")
+                    .fixedSize(horizontal:false,vertical:true)
+            } else if session.researching && omitted.isEmpty {
                 Toggle(session.provider.local ? "Continue locally on this public site." :
                        "Share updated text and links on this site with this model for this task. Follow eligible links automatically.",isOn:$continuous)
                     .fixedSize(horizontal:false,vertical:true).disabled(!armed)
@@ -248,6 +252,14 @@ struct SharePreview: View {
                 Button("Decline & stop") { session.stop(rejected: true) }
                 if session.dropPair != nil {
                     Button("Plan drag locally") { session.planDrop(id) }.buttonStyle(Solid()).disabled(!armed || !includePixels || !omitted.isEmpty)
+                } else if session.usingEdge {
+                    Button(session.provider.local ? "Plan once" : "Share once") {
+                        session.share(id,excluding:omitted)
+                    }.disabled(!armed)
+                    if omitted.isEmpty {
+                        Button("Allow for task") { session.share(id,continuous:true) }
+                            .buttonStyle(Solid()).disabled(!armed)
+                    }
                 } else {
                 Button(session.provider.local ? "Plan locally" : "Share & plan") { session.share(id, excluding: omitted, includePixels:session.pixels != nil && includePixels, pointer:session.pixels != nil && pointer, continuous:continuous) }.buttonStyle(Solid()).disabled(!armed || session.readingImage || (session.pixels != nil && (!includePixels || !omitted.isEmpty)))
                 }

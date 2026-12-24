@@ -9,5 +9,5 @@ esac
 source ./env.sh
 mkdir -p .build/research
 export NSUnbufferedIO=YES
-swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/Research.swift -o .build/research/Research
+swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" Sources/{Model,Desktop,Edge,Session,Policy,Local,WindowVision,Runtime,Navigation,Pointer,WebDesk,Drop}.swift Tests/Research.swift -o .build/research/Research
 exec .build/research/Research "$1"

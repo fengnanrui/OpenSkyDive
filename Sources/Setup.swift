@@ -4,6 +4,7 @@ struct Setup: View {
     @ObservedObject var session: Session
     @ObservedObject var voice: Voice
     @State private var config: Provider
+    @State private var pace: ActionPace
     @State private var screenAllowed = false
     @State private var importError = false
     @Environment(\.dismiss) private var dismiss
@@ -14,11 +15,22 @@ struct Setup: View {
         self.voice = voice
         self.closeWindow = closeWindow
         _config = State(initialValue: session.provider)
+        _pace = State(initialValue: session.pace)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Setup").font(.title.bold())
+            HStack {
+                Text("Setup").font(.title.bold())
+                Spacer()
+                if session.savedAPI {
+                    Text("API saved in Keychain").font(.callout)
+                    Button("Forget saved API",role:.destructive) { forget() }
+                }
+            }
+            if !session.keychainIssue.isEmpty {
+                Text(session.keychainIssue).font(.callout).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+            }
             Picker("Planner", selection:Binding(get:{ config.local ? 0 : config.responses ? 1 : 2 },set:{ choice in
                 config = choice == 1 ? Provider(endpoint:Provider.responsesEndpoint,model:Provider.responsesModel) :
                     Provider(local:choice == 0)
@@ -37,12 +49,16 @@ struct Setup: View {
                         guard config.endpoint != endpoint else { return }
                         config.key = ""
                         config.allowPublicWeb = false
+                        config.edgeSites = ""
                         config.endpoint = endpoint
                     }))
                 }
                 GridRow {
                     Text("Model")
-                    TextField("Model name", text: $config.model).onChange(of:config.model) { _,_ in config.allowPublicWeb = false }
+                    TextField("Model name", text: $config.model).onChange(of:config.model) { _,_ in
+                        config.allowPublicWeb = false
+                        config.edgeSites = ""
+                    }
                 }
                 GridRow {
                     Text("API key")
@@ -66,14 +82,17 @@ struct Setup: View {
                     }
                 }
             }.textFieldStyle(.roundedBorder)
-            Toggle("For new public web tasks, automatically send requests, page text and links to this model until quit.",isOn:$config.allowPublicWeb)
-                .fixedSize(horizontal:false,vertical:true)
-            Text("Use HTTPS or loopback HTTP. No query strings. Changing the URL clears the key. Settings and key are kept in memory until quit.")
+            TextField("Trusted Edge sites · https://example.org, https://example.com", text:$config.edgeSites)
+                .textFieldStyle(.roundedBorder).accessibilityLabel("Trusted Edge sites")
+            Text("Listed HTTPS sites allow this model to read Edge text, including signed-in content. Leave blank for review. Site access ends on quit. Keychain restores only the endpoint, model and key.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             ScrollView {
             VStack(alignment:.leading,spacing:14) {
+            Picker("Action speed",selection:$pace) {
+                ForEach(ActionPace.allCases,id:\.self) { pace in Text(pace.rawValue).tag(pace) }
+            }.pickerStyle(.segmented)
             HStack {
                 Caption("macOS permissions")
                 Spacer()
@@ -101,17 +120,52 @@ struct Setup: View {
             Text("Typed demos need no permissions. Review access in System Settings → Privacy & Security. Images are optional and reviewed before use.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            }.frame(height:config.local ? 410 : 295)
+            }.frame(height:config.local ? 410 : 260)
             HStack {
                 Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if (try? config.validate()) == nil { Text("Check URL, model and key.").foregroundStyle(.orange) }
-                Button("Save for session") { session.provider = config; close() }
+                if !config.local {
+                    Button(session.savedAPI ? "Update Keychain" : "Save to Keychain") { save(remember:true) }
+                        .disabled(config.key.isEmpty || (try? config.validate()) == nil)
+                        .help("Restore this API at launch. Replaces the previous saved API.")
+                }
+                Button("Save for session") { save(remember:false) }
                     .buttonStyle(Solid()).disabled((try? config.validate()) == nil)
+                    .help("Use until quit. Leaves any saved Keychain default unchanged.")
             }
+            if (try? config.validate()) == nil { Text("Check URL, model and key.").font(.callout).foregroundStyle(.orange) }
         }.padding(26).frame(width: 565).tint(.sea)
             .onAppear { refresh() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func save(remember:Bool) {
+        guard !session.phase.active, (try? config.validate()) != nil else { return }
+        if remember {
+            do {
+                try SavedAPI.standard.save(config)
+                session.savedAPI=true
+                session.keychainIssue=""
+            } catch {
+                session.keychainIssue="Keychain save failed. Check access or use Save for session."
+                return
+            }
+        }
+        session.provider=config
+        session.pace=pace
+        close()
+    }
+
+    private func forget() {
+        guard !session.phase.active else { return }
+        do {
+            try SavedAPI.standard.remove()
+            session.savedAPI=false
+            session.keychainIssue=""
+            config.key=""
+            config.edgeSites=""
+            session.provider=Provider(local:LocalModel.available)
+        } catch { session.keychainIssue="Could not delete the saved API from Keychain." }
     }
 
     private func refresh() {
