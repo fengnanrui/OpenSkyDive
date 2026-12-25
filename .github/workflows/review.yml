@@ -8,13 +8,16 @@ on:
       number:
         description: Pull request to recheck
         required: true
+      reviewed_sha:
+        description: Owner only, exact full head SHA after code review (optional)
+        required: false
 permissions:
   contents: write
   pull-requests: write
   checks: read
   statuses: read
 concurrency:
-  group: review-${{ github.event.pull_request.number || inputs.number }}
+  group: review-${{ github.event.workflow_run.head_sha || inputs.number }}
   cancel-in-progress: false
 jobs:
   review:
@@ -26,7 +29,7 @@ jobs:
       - name: Check proposed tree and merge eligible changes
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.number }}
+          PR_NUMBER: ${{ inputs.number }}
         run: |
           set -euo pipefail
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/.github/review.py?ref=$GITHUB_SHA" > "$RUNNER_TEMP/review.py"

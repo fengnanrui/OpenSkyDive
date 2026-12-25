@@ -71,7 +71,21 @@ def decide(base, head, count, get=text):
 
 
 def main():
-    number = int(os.environ['PR_NUMBER'])
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    run = event.get('workflow_run')
+    if run:
+        if (run['event'] != 'pull_request' or run['conclusion'] != 'success'
+                or run['path'] != '.github/workflows/intake.yml'):
+            return
+        matches = [p for p in api('pulls?state=open&base=main&per_page=100')
+                   if p['head']['sha'] == run['head_sha'] and p['head']['repo']
+                   and p['head']['repo']['id'] == run['head_repository']['id']
+                   and p['head']['ref'] == run['head_branch']]
+        if len(matches) != 1:
+            return
+        number = matches[0]['number']
+    else:
+        number = int(os.environ['PR_NUMBER'])
     path = f'pulls/{number}'
     pr = api(path)
     if pr['state'] != 'open' or pr['draft'] or pr['base']['ref'] != 'main':
@@ -80,11 +94,11 @@ def main():
     if base != os.environ['GITHUB_SHA']:
         raise ValueError('Base moved. Re-run on main.')
     result = decide(tree(base), tree(sha), pr['changed_files'])
-    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    if run and sha != run['head_sha']:
+        return
     owner = REPO.split('/')[0]
-    # A stale label must never authorize a later push.
-    authorized = (event.get('action') == 'labeled' and event['label']['name'] == 'merge-reviewed'
-                  and event['sender']['login'] == owner and event['pull_request']['head']['sha'] == sha)
+    authorized = (not run and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+                  and event['sender']['login'] == owner and event['inputs'].get('reviewed_sha') == sha)
     reviews = api(path + '/reviews?per_page=100')
     checks = api('commits/' + sha + '/check-runs?per_page=100')
     statuses = api('commits/' + sha + '/status?per_page=100')
