@@ -1,8 +1,8 @@
 name: Contribution review
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  workflow_run:
+    workflows: [PR intake]
+    types: [completed]
   workflow_dispatch:
     inputs:
       number:
