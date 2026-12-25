@@ -1,0 +1,33 @@
+name: Contribution review
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Pull request to recheck
+        required: true
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+concurrency:
+  group: review-${{ github.event.pull_request.number || inputs.number }}
+  cancel-in-progress: false
+jobs:
+  review:
+    if: github.repository == 'fengnanrui/OpenSkyDive' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      # Read only the trusted base revision. Never check out, import or run a PR here.
+      - name: Check proposed tree and merge eligible changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.number }}
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/.github/review.py?ref=$GITHUB_SHA" > "$RUNNER_TEMP/review.py"
+          python3 -I "$RUNNER_TEMP/review.py"
