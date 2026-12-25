@@ -32,6 +32,7 @@ namespace OpenSkyDive {
         readonly Button refresh=Btn("刷新"),config=Btn("模型设置"),launch=Btn("打开应用");
         readonly CheckBox extended=new CheckBox {Text="长任务 · 100 步",AutoSize=true};
         Reading reading;
+        readonly CheckBox draft=new CheckBox {Text="将答案写入本地记事本草稿",AutoSize=true,Enabled=false};
         readonly CheckBox documents=new CheckBox {Text="跨页阅读",AutoSize=true};
         readonly CheckBox vision=new CheckBox {Text="窗口图像",AutoSize=true};
         readonly CheckBox talk=new CheckBox {Text="连续对讲",AutoSize=true};
@@ -89,8 +90,9 @@ namespace OpenSkyDive {
             hint.SetBounds(0,115,518,60);options.Controls.Add(hint);
             extended.SetBounds(0,181,146,28);vision.SetBounds(157,181,110,28);talk.SetBounds(275,181,112,28);
             documents.SetBounds(391,181,119,28);
+            draft.SetBounds(217,220,292,30);options.Controls.Add(draft);
             options.Controls.Add(documents);
-            documents.CheckedChanged+=(s,e)=>{if(documents.Checked)vision.Checked=false;vision.Enabled=!documents.Checked;Mode();};
+            documents.CheckedChanged+=(s,e)=>{draft.Enabled=documents.Checked;if(documents.Checked)vision.Checked=false;vision.Enabled=!documents.Checked;Mode();};
             save.SetBounds(0,220,108,32);forget.SetBounds(119,220,86,32);
             options.Controls.AddRange(new Control[]{extended,vision,talk,save,forget});
             save.Click+=(s,e)=>{
@@ -146,7 +148,7 @@ namespace OpenSkyDive {
             run.Text=cloud?"共享所选窗口控件并执行":"本机执行";
             if(documents.Checked){
                 run.Text="共享文档并阅读";
-                try{status.Text="仅限已打开的 HTTPS 文档。分享标题、路径、正文摘录与笔记至 "+Planner.Endpoint(endpoint.Text.Trim()).Authority+"。自动打开同站文档链接，最多 48 页。";}
+                try{status.Text="首页将填写并搜索指令中的关键词。分享标题、路径、正文摘录与笔记至 "+Planner.Endpoint(endpoint.Text.Trim()).Authority+"。自动打开同站文档链接，最多 48 页。";}
                 catch{status.Text="请检查模型地址。";}
                 return;
             }
@@ -402,6 +404,15 @@ namespace OpenSkyDive {
                     },token);
                     token.ThrowIfCancellationRequested();
                     status.Text=report;
+                    if(draft.Checked && reading.Answer!=null){
+                        if(Planner.Private(reading.Answer.Replace("\n"," ").Replace("\r"," ")))throw new InvalidDataException();
+                        string file=Path.Combine(Path.GetTempPath(),"OpenSkyDive-"+Guid.NewGuid().ToString("N")+".txt");
+                        using(var stream=new FileStream(file,FileMode.CreateNew,FileAccess.Write))
+                        using(var writer=new StreamWriter(stream,System.Text.Encoding.UTF8))writer.Write(reading.Answer);
+                        var app=Path.Combine(Environment.SystemDirectory,"notepad.exe");
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app,"\""+file+"\""){UseShellExecute=false});
+                        status.AppendText(Environment.NewLine+"本地草稿 · "+file);
+                    }
                     Say(report);
                     return;
                 }

@@ -13,6 +13,7 @@ final class SpeechSession implements RecognitionListener {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final Consumer<String> listener,status;
     private SpeechRecognizer mic;
+    private OfflineTalk offline;
     private TextToSpeech output;
     private int retries;
     private boolean ready;
@@ -31,8 +32,17 @@ final class SpeechSession implements RecognitionListener {
     }
     void start(){
         try{
+            if(OfflineTalk.file(context).isFile()){
+                try{
+                    offline=new OfflineTalk(new java.io.FileInputStream(OfflineTalk.file(context)),
+                        signal->ui.post(()->{if(offline!=null)listener.accept(signal);}));
+                    offline.start(()->ui.post(()->{if(offline!=null)unavailable();}));
+                }catch(Exception badAudio){unavailable();}
+                return;
+            }
             output=new TextToSpeech(context,code->{
-                if(output==null || code!=TextToSpeech.SUCCESS)return;
+                if(output==null)return;
+                if(code!=TextToSpeech.SUCCESS){status.accept("无离线播报服务，仅监听控制指令。");return;}
                 output.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener(){
                     public void onStart(String id){}
                     public void onDone(String id){complete(id);}
@@ -40,6 +50,7 @@ final class SpeechSession implements RecognitionListener {
                     public void onStop(String id,boolean interrupted){complete(id);}
                 });
                 ready=output.getVoice()!=null && !output.getVoice().isNetworkConnectionRequired();
+                if(!ready)status.accept("缺少离线音色，仅监听控制指令。");
             });
             mic=SpeechRecognizer.createOnDeviceSpeechRecognizer(context);mic.setRecognitionListener(this);
             listen();
@@ -56,6 +67,10 @@ final class SpeechSession implements RecognitionListener {
     }
     private void unavailable(){close();status.accept("本机对讲不可用，请用浮条控制。");}
     void say(String words){
+        if(offline!=null){
+            try{offline.say(words);}catch(RuntimeException error){unavailable();}
+            return;
+        }
         if(output==null || !ready || words.isEmpty() || Plan.sensitive(words))return;
         String text=words.substring(0,Math.min(150,words.length()));
         turn.speak(text,SystemClock.elapsedRealtime());
@@ -85,6 +100,7 @@ final class SpeechSession implements RecognitionListener {
     }
     void stopListening(){
         ui.removeCallbacksAndMessages(null);
+        if(offline!=null){offline.close();offline=null;}
         if(mic!=null){SpeechRecognizer r=mic;mic=null;r.cancel();r.destroy();}
     }
     void close(){

@@ -39,6 +39,34 @@ public final class Checks extends Instrumentation implements Runner.Host {
         runner=new Runner(getTargetContext(),new Plan.Config(text,"","","",false),this);
         runOnMainSync(runner::start);
     }
+    private void duplexTests()throws Exception{
+        android.content.res.AssetManager files=getContext().getAssets();
+        if(!Arrays.asList(files.list("")).contains("talk.zip"))return;
+        ArrayList<String> commands=new ArrayList<>();
+        try(OfflineTalk talk=new OfflineTalk(files.open("talk.zip"),commands::add)){
+            String[] cases={"working","other","p","r","s"};
+            String[] expected={"","","pause","resume","stop"};
+            for(int i=0;i<cases.length;i++){
+                talk.say("正在处理");
+                check(talk.playing(),"native AudioTrack running before "+cases[i]);
+                commands.clear();
+                try(java.io.InputStream in=files.open(cases[i]+".pcm")){
+                    byte[] part=new byte[640];
+                    while(in.read(part)==640){
+                        for(int n=0;n<640;n+=2){
+                            int sample=((part[n]&255)|(part[n+1]<<8))*3/4;
+                            part[n]=(byte)sample;part[n+1]=(byte)(sample>>8);
+                        }
+                        talk.input(part);
+                        Thread.sleep(20);
+                    }
+                }
+                for(int k=0;k<13;k++)talk.input(new byte[640]);
+                check(expected[i].isEmpty()?commands.isEmpty():commands.equals(Collections.singletonList(expected[i])) && !talk.playing(),
+                    "local acoustic recognition "+cases[i]+" -> "+commands);
+            }
+        }
+    }
     @Override public void onStart() {
         Bundle out=new Bundle();
         try {
@@ -90,6 +118,7 @@ public final class Checks extends Instrumentation implements Runner.Host {
                 !Reading.article(route,denied,host,host+".other.org/guide/start","Next") &&
                 !Reading.article(route,denied,host,host+"/guide/delete","Next") &&
                 !Reading.article(route,denied,host,host+"/page/edit#x","Next"),"constrain article reads");
+            duplexTests();
             if(audioInput!=null){
                 turn.begin();turn.speak("正在规划",1500);
                 check(!turn.interruptPlayback(new byte[4096]),"silence keeps playback");
@@ -169,6 +198,11 @@ public final class Checks extends Instrumentation implements Runner.Host {
             runOnMainSync(()->{runner.approve();runner.stop();});
             Thread.sleep(700);
             check(observe().items.stream().noneMatch(i->i.value.equals("Never")),"stop invalidates queued approval");
+            check(Reading.keyword("search blue sky","blue sky") && !Reading.keyword("search blue","irrelevant")
+                && !Reading.keyword("search xyz&delete","xyz&delete"),"search terms bound to literal text");
+            reject(()->Region.bounds(new org.json.JSONArray("[-0.5,0,1,1]"),300,300),"off-page region refused");
+            new WebSurfaces(this).run();
+            check(true,"isolated iframe tap and native canvas drawing with independent document receipts");
             out.putString("stream",report.toString()+"PASSED "+count+"\n");finish(Activity.RESULT_OK,out);
         }catch(Throwable e) {
             out.putString("stream",report.toString()+android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);

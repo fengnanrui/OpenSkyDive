@@ -28,11 +28,47 @@ namespace OpenSkyDive {
                 url.StartsWith(origin+"/",StringComparison.Ordinal) && !Planner.Private(url) &&
                 !Planner.Private(name) && !Restricted.IsMatch(url.Substring(origin.Length)) && !Restricted.IsMatch(name);
         }
-        internal Page ReadPage(string expected,HashSet<string> visited,CancellationToken token) {
+        internal bool Home(CancellationToken token){
+            Validate();
+            var url=CheckSite(Document(AutomationElement.FromHandle(content),token));
+            return url==origin+"/";
+        }
+        internal static bool SearchWord(string goal,string word){
+            return word!=null && Regex.IsMatch(word,@"\A[\p{L}\p{N}][\p{L}\p{N} -]{0,63}\z") &&
+                goal.Contains(word) && !Planner.Private(word);
+        }
+        internal void Search(string query,CancellationToken token){
+            Validate();
+            var doc=Document(AutomationElement.FromHandle(content),token);
+            if(CheckSite(doc)!=origin+"/" || doc.FindFirst(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.IsPasswordProperty,true))!=null)throw new InvalidDataException();
+            var controls=doc.FindAll(TreeScope.Descendants,new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit)))
+                .Cast<AutomationElement>().Where(x=>x.Current.ProcessId==contentPid && !x.Current.IsOffscreen &&
+                x.Current.IsEnabled && Regex.IsMatch(x.Current.Name,@"^(Search|搜索|站内搜索|Site search)$",RegexOptions.IgnoreCase)).ToArray();
+            var field=controls.Single(x=>x.Current.ControlType==ControlType.Edit);
+            var button=controls.Single(x=>x.Current.ControlType==ControlType.Button);
+            var value=(ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern);
+            var invoke=(InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern);
+            if(value.Current.IsReadOnly || value.Current.Value.Length!=0)throw new InvalidDataException();
+            token.ThrowIfCancellationRequested();
+            value.SetValue(query);
+            Validate();
+            if(CheckSite(Document(AutomationElement.FromHandle(content),token))!=origin+"/" ||
+               value.Current.Value!=query || button.Current.IsOffscreen || !button.Current.IsEnabled)
+                throw new InvalidDataException();
+            token.ThrowIfCancellationRequested();
+            invoke.Invoke();
+        }
+        internal Page ReadPage(string expected,HashSet<string> visited,CancellationToken token,string query=null,string include="") {
             Validate();
             var doc=Document(AutomationElement.FromHandle(content),token);
             string url=CheckSite(doc);
-            if(!Article(url,origin,"") || (expected!=null && origin+expected!=url) ||
+            bool results=query!=null && new[]{"term","q","query"}.Any(k=>
+                url==origin+"/search?"+k+"="+Uri.EscapeDataString(query) ||
+                url==origin+"/search?"+k+"="+Uri.EscapeDataString(query).Replace("%20","+"));
+            if((!results && !Article(url,origin,"")) || (expected!=null && origin+expected!=url) ||
                 doc.Current.IsPassword || Planner.Private(doc.Current.Name))
                 throw new InvalidDataException("Unexpected page");
             var title=doc.Current.Name;
@@ -49,13 +85,23 @@ namespace OpenSkyDive {
                 if(info.IsPassword)throw new InvalidDataException();
                 if(info.ControlType==ControlType.Edit)continue;
                 object value;
-                if(!info.IsEnabled || info.ProcessId!=contentPid || info.Name.Length==0 || info.Name.Length>120 ||
+                if(!info.IsEnabled || info.ProcessId!=contentPid || info.Name.Length==0 || (!results && info.Name.Length>120) ||
                     !el.TryGetCurrentPattern(ValuePattern.Pattern,out value))continue;
                 string address=((ValuePattern)value).Current.Value;
-                if(address==url || !Article(address,origin,info.Name) || visited.Contains(address.Substring(origin.Length)))continue;
+                if(String.IsNullOrEmpty(address) || !address.StartsWith(origin+"/",StringComparison.Ordinal))continue;
+                // Chromium includes the entire snippet in a search card's name.
+                // Resolve long labels from the validated path, never the snippet.
+                string name=results && info.Name.Length>120 ? address.Substring(address.LastIndexOf('/')+1).Replace('-',' ') : info.Name;
+                if(results && (name+" "+address.Substring(origin.Length)).IndexOf(include,StringComparison.OrdinalIgnoreCase)<0)continue;
+                if(address==url || !Article(address,origin,name) || visited.Contains(address.Substring(origin.Length)))continue;
                 if(!el.TryGetCurrentPattern(InvokePattern.Pattern,out value))continue;
-                page.links.Add(new Link{id=page.links.Count+1,name=info.Name,path=address.Substring(origin.Length),element=el});
+                page.links.Add(new Link{id=page.links.Count+1,name=name,path=address.Substring(origin.Length),element=el});
                 if(page.links.Count==240)break;
+            }
+            if(results){
+                if(page.links.Count==0 || CheckSite(Document(AutomationElement.FromHandle(content),token))!=url)throw new InvalidDataException();
+                page.excerpt="Filtered search results. Open a matching article.";
+                return page;
             }
             // Static text only. TextPattern.DocumentRange can include form
             // inputs and account menus that are outside the article.
@@ -75,8 +121,8 @@ namespace OpenSkyDive {
                 throw new InvalidDataException("Empty or changing document");
             return page;
         }
-        internal void Visit(Page before,Link link,HashSet<string> visited,CancellationToken token){
-            var now=ReadPage(before.path,visited,token);
+        internal void Visit(Page before,Link link,HashSet<string> visited,CancellationToken token,string query,string include){
+            var now=ReadPage(before.path,visited,token,query,include);
             if(now.title!=before.title || now.excerpt!=before.excerpt)throw new InvalidDataException();
             var current=now.links.Single(n=>n.id==link.id && n.name==link.name && n.path==link.path);
             var action=(InvokePattern)current.element.GetCurrentPattern(InvokePattern.Pattern);
@@ -86,26 +132,45 @@ namespace OpenSkyDive {
     }
 
     internal sealed class Reading {
+        internal string Answer { get; private set; }
         readonly List<string> notes=new List<string>();
         readonly HashSet<string> visited=new HashSet<string>();
-        string expected;
+        string expected,query,include="";
         internal async Task<string> Run(Target target,Uri url,string key,string model,string goal,Action<string> progress,CancellationToken token) {
             var json=new JavaScriptSerializer();
+            if(expected==null && await Task.Run(()=>target.Home(token),token)){
+                progress("正在提取站内搜索词…");
+                var response=await Planner.Ask(url,key,Planner.Messages(model,Planner.Resource("finder"),goal,url),token);
+                var terms=(Dictionary<string,object>)json.DeserializeObject(response);
+                query=terms["query"] as string;include=terms["include"] as string;
+                if(!Target.SearchWord(goal,query) || (include!="" && !Target.SearchWord(goal,include)))throw new InvalidDataException();
+                progress("搜索 · "+query+" · "+include);
+                token.ThrowIfCancellationRequested();
+                await Task.Run(()=>target.Search(query,token),token);
+                // Never replay a submitted query on resume.
+                expected="";
+                await Task.Delay(500,token);
+            }
             while(notes.Count<48){
                 token.ThrowIfCancellationRequested();
                 Target.Page page=null;
                 // Wait for UIA to publish the requested document. No retry
                 // of Invoke, including when resuming a suspended operation.
                 for(int attempt=0;attempt<40;attempt++){
-                    try {page=await Task.Run(()=>target.ReadPage(expected,visited,token),token);break;}
+                    try {
+                        page=await Task.Run(()=>target.ReadPage(expected==""?null:expected,visited,token,query,include),token);
+                        if(expected=="" && !page.path.StartsWith("/search?"))throw new InvalidDataException();
+                        break;
+                    }
                     catch(InvalidDataException){if(expected==null || attempt==39)throw;}
                     catch(ElementNotAvailableException){if(attempt==39)throw;}
                     await Task.Delay(400,token);
                 }
                 token.ThrowIfCancellationRequested();
                 expected=page.path;
+                bool matches=expected.StartsWith("/search?");
                 progress("阅读中 · "+(notes.Count+1)+" · "+page.path+Environment.NewLine+notes.LastOrDefault());
-                string data=json.Serialize(new {goal,notes,page.title,page.path,page.excerpt,page.links});
+                string data=json.Serialize(new {goal,notes,search=query==null?null:new {query,include},page.title,page.path,page.excerpt,page.links});
                 string body=Planner.Messages(model,Planner.Resource("reader"),data,url);
                 string result=await Planner.Ask(url,key,body,token);
                 token.ThrowIfCancellationRequested();
@@ -113,9 +178,11 @@ namespace OpenSkyDive {
                 string op=obj["operation"] as string,note=obj["summary"] as string;
                 if(String.IsNullOrWhiteSpace(note) || note.Length>2400)throw new InvalidDataException();
                 if(op=="done" || op=="blocked"){
-                    var fresh=await Task.Run(()=>target.ReadPage(expected,visited,token),token);
+                    if(matches && op=="done")throw new InvalidDataException();
+                    var fresh=await Task.Run(()=>target.ReadPage(expected,visited,token,query,include),token);
                     token.ThrowIfCancellationRequested();
                     if(fresh.excerpt!=page.excerpt)throw new InvalidDataException();
+                    if(op=="done")Answer=note;
                     return op+" · "+(notes.Count+1)+" · "+page.path+Environment.NewLine+note+Environment.NewLine+
                         String.Join(Environment.NewLine,notes);
                 }
@@ -123,8 +190,8 @@ namespace OpenSkyDive {
                     throw new InvalidDataException();
                 var link=page.links.Single(n=>n.id==(int)obj["target"]);
                 progress("打开 · "+link.path);
-                await Task.Run(()=>target.Visit(page,link,visited,token),token);
-                notes.Add(page.path+" · "+note);visited.Add(page.path);
+                await Task.Run(()=>target.Visit(page,link,visited,token,query,include),token);
+                notes.Add(page.path+" · "+(matches?page.links.Count+" matches · ":"")+note);visited.Add(page.path);
                 expected=link.path;
                 await Task.Delay(450,token);
             }

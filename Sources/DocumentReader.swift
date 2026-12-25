@@ -16,6 +16,18 @@ import WebKit
     private var notes=[String]()
     private var visited=Set<URL>()
     private var request=""
+    private let draft=NSButton(checkboxWithTitle:"TextEdit draft",target:nil,action:nil)
+    private struct Search: Codable {
+        let query:String,include:String
+        func validate(_ request:String) throws {
+            guard !query.isEmpty, [query,include].allSatisfy({ value in
+                value.isEmpty || (request.contains(value) && !Policy.sensitive(value) &&
+                value.range(of:#"^[\p{L}\p{N}][\p{L}\p{N} -]{0,63}$"#,options:.regularExpression) != nil)
+            }) else {throw Problem("Give a literal search term and optional title filter.")}
+        }
+    }
+    private var search:Search?
+    private var resultsURL:URL?
     private var deadline=ContinuousClock.now
     private lazy var open=NSButton(title:"Open privately",target:self,action:#selector(loadSite))
     private lazy var start=NSButton(title:"Share & read",target:self,action:#selector(begin))
@@ -49,6 +61,7 @@ import WebKit
         refreshProvider()
         place(info,20,199,510,50)
         place(start,16,162,150,32);place(pause,171,162,106,32);place(stop,279,162,92,32)
+        place(draft,380,163,158,30)
         let scroll=NSScrollView()
         scroll.hasVerticalScroller=true
         status.isEditable=false
@@ -66,7 +79,7 @@ import WebKit
         displayedEndpoint=session.provider.endpoint
         let target=session.provider.local ? "Select an HTTPS model in Settings." :
             "\(session.provider.model) · \(session.provider.url?.host ?? "Check Settings")"
-        info.stringValue="\(target)\nSign in privately first. Share document titles, paths, excerpts and notes for up to 48 same-site pages."
+        info.stringValue="\(target)\nSign in first. From /, search this site using words in your request. Share titles, paths, excerpts and notes for up to 48 pages."
     }
     func suspend(){if run != nil {hold()}}
     func windowWillClose(_ notification:Notification) {
@@ -76,14 +89,14 @@ import WebKit
         generation=UUID();run?.cancel();run=nil
         pause.isEnabled=false;stop.isEnabled=false
         goal.isEnabled=true;address.isEnabled=true;open.isEnabled=true;start.isEnabled=true
-        expected=nil;notes.removeAll();visited.removeAll();request="";provider=Provider()
+        search=nil;resultsURL=nil;draft.isEnabled=true;expected=nil;notes.removeAll();visited.removeAll();request="";provider=Provider()
     }
     @objc private func loadSite(){
         do {
             let url=address.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
             guard !url.isEmpty else {throw Problem("Enter an HTTPS address.")}
             try browser.open(url,privateStart:true)
-            status.string="Private browsing. Open the first document, then choose Share & read."
+            status.string="Sign in privately. Use the home page to search, or open a document, then choose Share & read."
         } catch {status.string=error.localizedDescription}
     }
     @objc private func cancel(){
@@ -108,11 +121,11 @@ import WebKit
             guard !current.local,current.url?.scheme=="https" else {throw Problem("Choose a remote HTTPS provider in Settings.")}
             try current.validate()
             guard !session.phase.active, !command.isEmpty,command.count<=2000,!Policy.sensitive(command),
-                  browser.ready,let url=browser.view.url,try allowed(url) else {
-                throw Problem("Enter a task and open a supported article, docs, page or chapter URL first.")
+                  browser.ready,let url=browser.view.url,try (isHome(url) || allowed(url)) else {
+                throw Problem("Enter a task and open the signed-in home page or a supported article.")
             }
             try browser.endSignIn()
-            provider=current;request=command;expected=url
+            provider=current;request=command;expected=url;draft.isEnabled=false
             deadline = .now.advanced(by:.seconds(3600))
             goal.isEnabled=false;address.isEnabled=false;open.isEnabled=false;start.isEnabled=false
             pause.isEnabled=true;stop.isEnabled=true
@@ -146,19 +159,72 @@ import WebKit
               snap.url==url,!Policy.sensitive(snap.title) else {throw Problem("No readable document.")}
         return snap
     }
+    private func isHome(_ url:URL) -> Bool {
+        guard let origin=WebDesk.site(url) else {return false}
+        return url.absoluteString==origin+"/"
+    }
+    private func find(_ url:URL) async throws {
+        try check(url)
+        let script="return "+(try resource("search.js"))+"(term)"
+        let field=try await browser.view.callAsyncJavaScript(script,arguments:["term":NSNull()],in:nil,contentWorld:.defaultClient)
+        try check(url)
+        guard let field=field as? String,["q","term","query"].contains(field) else {throw Problem("No supported GET search box on this home page.")}
+        status.string="Choosing search terms…"
+        let query=try PlannerAPI.request(content:request,image:nil,instructions:resource("finder.txt"),provider:provider)
+        let reply=try await PlannerAPI.send(query,responses:provider.responses)
+        let plan=try JSONDecoder().decode(Search.self,from:PlannerAPI.output(reply,responses:provider.responses))
+        try plan.validate(request)
+        try check(url)
+        let filled=try await browser.view.callAsyncJavaScript(script,arguments:["term":plan.query],in:nil,contentWorld:.defaultClient)
+        try check(url)
+        guard filled as? String==field, var target=URLComponents(url:url,resolvingAgainstBaseURL:false) else {throw Problem("Search field changed or already filled.")}
+        target.path="/search"
+        target.queryItems=[URLQueryItem(name:field,value:plan.query)]
+        guard let next=target.url else {throw Problem("Invalid search.")}
+        resultsURL=next;expected=next;search=plan
+        status.string="Searching · \(plan.query) · \(plan.include)"
+        browser.view.load(URLRequest(url:next))
+    }
+    private func openDraft(_ answer:String) throws {
+        let text=answer.replacingOccurrences(of:"\n",with:" ")
+        guard !Policy.sensitive(text) else {throw Problem("Draft withheld due to sensitive text.")}
+        let process=Process(), input=Pipe()
+        process.executableURL=URL(fileURLWithPath:"/usr/bin/open")
+        process.arguments=["-f","-b","com.apple.TextEdit"]
+        process.standardInput=input
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf:Data(answer.utf8))
+        try input.fileHandleForWriting.close()
+    }
+    // Syntax highlighting and table hydration often replace a document
+    // after didFinish. Wait for matching rendered samples before planning.
+    private func settled(_ url:URL) async throws -> Snapshot {
+        var last=try await snapshot(url)
+        for _ in 0..<8 {
+            try await Task.sleep(for:.milliseconds(400))
+            let current=try await snapshot(url)
+            if last.title==current.title && last.blocks==current.blocks && !current.blocks.isEmpty {
+                return current
+            }
+            last=current
+        }
+        throw Problem("Document did not stabilize.")
+    }
     private func execute(){
         pause.title="Pause"
         let ticket=generation
         run=Task {
             do {
                 let prompt=try resource("reader.txt")
+                if let home=expected,isHome(home){try await find(home)}
+                var changes=0
                 while let url=expected, notes.count<48 {
                     for _ in 0..<300 {
                         try Task.checkCancellation()
                         if browser.ready && browser.view.url==url {break}
                         try await Task.sleep(for:.milliseconds(100))
                     }
-                    let page=try await snapshot(url)
+                    let page=try await settled(url)
                     let body=String(page.blocks.filter{!Policy.sensitive($0)}.joined(separator:"\n").prefix(2800))
                     guard !body.isEmpty else {throw Problem("Empty document.")}
                     var links=[[String:Any]](), destinations=[URL]()
@@ -167,20 +233,37 @@ import WebKit
                         guard let next=URL(string:link.href),WebDesk.site(next)==WebDesk.site(url),
                               next != url,!visited.contains(next),try allowed(next),!Policy.sensitive(link.name),
                               link.name.lowercased().range(of:deny,options:.regularExpression)==nil else {continue}
+                        if url==resultsURL,let filter=search?.include,!filter.isEmpty,
+                           !(link.name+" "+next.path).localizedCaseInsensitiveContains(filter){continue}
                         destinations.append(next)
                         links.append(["id":destinations.count,"name":link.name,"path":next.path])
                     }
-                    let content:[String:Any]=["goal":request,"notes":notes,"title":page.title,"path":url.path,"excerpt":body,"links":links]
+                    var content:[String:Any]=["goal":request,"notes":notes,"title":page.title,"path":url.path,"excerpt":body,"links":links]
+                    if let search {
+                        content["search"]=["query":search.query,"include":search.include]
+                        if url==resultsURL {
+                            guard !links.isEmpty else {throw Problem("No matching documents. Try a broader title filter.")}
+                            content["excerpt"]="Filtered search results. Open a matching article."
+                            content["matchCount"]=links.count
+                        }
+                    }
                     let data=try JSONSerialization.data(withJSONObject:content)
                     status.string="Reading \(notes.count+1) · \(url.path)\n\(notes.last ?? "")"
                     let query=try PlannerAPI.request(content:String(decoding:data,as:UTF8.self),image:nil,instructions:prompt,provider:provider)
                     let reply=try await PlannerAPI.send(query,responses:provider.responses)
                     let fresh=try await snapshot(url)
-                    guard fresh.title==page.title,fresh.blocks==page.blocks else {throw Problem("Document changed.")}
+                    guard fresh.title==page.title,fresh.blocks==page.blocks else {
+                        guard changes<2 else {throw Problem("Document kept changing.")}
+                        changes+=1
+                        continue // discard stale model output before any dispatch
+                    }
+                    changes=0
                     let choice=try JSONDecoder().decode(Decision.self,from:PlannerAPI.output(reply,responses:provider.responses))
                     guard !choice.summary.isEmpty,choice.summary.count<=2400 else {throw Problem("Invalid reading result.")}
                     if ["done","blocked"].contains(choice.operation) {
                         status.string="\(choice.operation) · \(notes.count+1) · \(url.path)\n\(choice.summary)\n\n"+notes.joined(separator:"\n")
+                        if choice.operation=="done",url==resultsURL {throw Problem("Search result not inspected.")}
+                        if choice.operation=="done",draft.state == .on { try openDraft(choice.summary) }
                         status.scrollToBeginningOfDocument(nil)
                         reset();return
                     }
@@ -189,7 +272,7 @@ import WebKit
                     let next=destinations[id-1]
                     guard fresh.links.contains(where:{$0.href==next.absoluteString && $0.name==links[id-1]["name"] as? String})
                     else {throw Problem("Document or link changed.")}
-                    notes.append(url.path+" · "+choice.summary)
+                    notes.append(url.path+" · "+(url==resultsURL ? "\(links.count) matches · " : "")+choice.summary)
                     visited.insert(url);expected=next
                     status.string="Opening \(next.path)"
                     browser.view.load(URLRequest(url:next))

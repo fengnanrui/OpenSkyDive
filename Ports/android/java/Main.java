@@ -141,7 +141,19 @@ public final class Main extends Activity {
         vision=option("窗口读图与手势 · 每张图像发送前预览");
         vision.setEnabled(Build.VERSION.SDK_INT>=34);
         talk=option("对讲 · 暂停、继续、停止或说「改成…」");
-        talk.setEnabled(SpeechRecognizer.isOnDeviceRecognitionAvailable(this));
+        Button voicePack=button(this,"导入离线对讲包",false);
+        Button clearPack=button(this,"移除语音包",false);
+        LinearLayout voices=row(this);part(voices,voicePack,1);part(voices,clearPack,0);add(options,voices,6);
+        add(options,text(this,"无系统语音服务时，可导入本地语音包，支持播报时说暂停、继续或停止。移除后恢复系统识别。",14),5);
+        refreshTalk();
+        voicePack.setOnClickListener(v->{
+            try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip"),17);}
+            catch(ActivityNotFoundException e){state.setText("没有可用的文件选择器。");}
+        });
+        clearPack.setOnClickListener(v->{
+            OfflineTalk.file(this).delete();refreshTalk();
+            state.setText(OfflineTalk.file(this).exists()?"移除失败":"已移除本地对讲包。");
+        });
         talk.setOnCheckedChangeListener((v,enabled)->{
             if(enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},8);
@@ -257,6 +269,24 @@ public final class Main extends Activity {
         if(code==8){if(results.length==0 || results[0]!=PackageManager.PERMISSION_GRANTED)talk.setChecked(false);return;}
         if(code==7 && results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) listen();
         else state.setText("麦克风未授权，仍可打字。");
+    }
+    private void refreshTalk(){
+        boolean imported=OfflineTalk.file(this).isFile();
+        talk.setChecked(false);
+        talk.setEnabled(imported || SpeechRecognizer.isOnDeviceRecognitionAvailable(this));
+        talk.setText(imported?"离线对讲 · 暂停、继续、停止":"对讲 · 暂停、继续、停止或说「改成…」");
+    }
+    @Override protected void onActivityResult(int request,int resultCode,Intent data){
+        super.onActivityResult(request,resultCode,data);
+        if(request!=17 || resultCode!=RESULT_OK || data==null || data.getData()==null ||
+           !"content".equals(data.getData().getScheme()))return;
+        android.net.Uri uri=data.getData();
+        new Thread(()->{
+            try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                OfflineTalk.install(this,in);
+                runOnUiThread(()->{refreshTalk();state.setText("已导入。勾选离线对讲后，仅在任务中收音。");});
+            }catch(Exception ex){runOnUiThread(()->state.setText("语音包无效，原配置未改变。"));}
+        }).start();
     }
     @Override protected void onStop(){super.onStop();if(reader!=null){reader.close();reader=null;}if(runner!=null)state.setText("离开练习，已停止。");cancel();}
 }

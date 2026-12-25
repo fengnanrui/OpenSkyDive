@@ -15,6 +15,20 @@
       if (--budget < 0 || blocks.length >= 60) break
       if (el.shadowRoot && roots.length < 16 && !el.closest(privateArea) &&
           el.getClientRects().length && getComputedStyle(el).visibility === 'visible') roots.push(el.shadowRoot)
+      // Read only a displayed, explicitly read-only code sample. Never
+      // walk an editor's input buffer, gutter or hidden accessibility mirror.
+      if (el.matches('.cm-content[role=textbox][aria-readonly=true][data-language]') &&
+          !el.parentElement?.closest(privateArea) && !el.querySelector('input,textarea,select,[contenteditable]')) {
+        const lines = []
+        for (const line of el.querySelectorAll(':scope > .cm-line')) {
+          if (!line.getClientRects().length || line.matches('[aria-hidden=true],[hidden]') ||
+              getComputedStyle(line).visibility !== 'visible' || line.querySelector('[hidden],[aria-hidden=true]')) continue
+          lines.push(clean(line.innerText).slice(0,300))
+          if (lines.length === 14) break
+        }
+        if (lines.length) blocks.push(lines.join(' ').trim().slice(0,700))
+        continue
+      }
       if (!el.matches('h1,h2,h3,h4,p,blockquote,pre,li,dt,dd,tr,[role=heading],[role=row]') ||
           !visible(el) || el.closest('aside,nav,footer,[role=navigation]')) continue
       const text = clean(el.innerText)
@@ -24,7 +38,8 @@
       if (links.length >= 240) break
       if (!(a instanceof HTMLAnchorElement) || !visible(a) || a.hasAttribute('download') ||
           a.hasAttribute('onclick') || a.hasAttribute('ping')) continue
-      const name = clean(a.innerText || a.getAttribute('aria-label'))
+      const heading = a.querySelector('h1,h2,h3,h4,[role=heading]')
+      const name = clean((heading && visible(heading) && heading.innerText) || a.innerText || a.getAttribute('aria-label'))
       if (name && name.length <= 120 && a.href.length <= 384 && a.origin === location.origin)
         links.push({name, href:a.href})
     }

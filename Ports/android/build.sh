@@ -29,8 +29,14 @@ assemble() {
   local dir="$1" name="$2" stage
   stage="$(mktemp -d "$TMPDIR/android.XXXXXXXX")"
   "$tools/aapt2" compile --dir "$dir/res" -o "$stage/res.zip"
+  local assets=Ports/shared
+  if [[ "$name" == OpenSkyDiveChecks && -s .build/talk-test/talk.zip ]]; then
+    assets="$stage/testassets"
+    mkdir "$assets"
+    cp .build/talk-test/{talk.zip,p.pcm,r.pcm,s.pcm,other.pcm,working.pcm} "$assets/"
+  fi
   "$tools/aapt2" link -I "$android" --manifest "$dir/AndroidManifest.xml" --min-sdk-version 31 --target-sdk-version 36 \
-    --java "$stage/generated" -A Ports/shared -o "$stage/app.apk" "$stage/res.zip"
+    --java "$stage/generated" -A "$assets" -o "$stage/app.apk" "$stage/res.zip"
   mkdir "$stage/compiled"
   javac -encoding UTF-8 --release 8 -classpath "$android:$out/agent-test-api.jar" -d "$stage/compiled" "$dir"/java/*.java "$stage"/generated/app/openskydive/*/R.java
   jar cf "$stage/all.jar" -C "$stage/compiled" .

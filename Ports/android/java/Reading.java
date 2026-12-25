@@ -24,20 +24,25 @@ final class Reading {
     private final WebView web;
     private final EditText address;
     private final TextView status;
-    private final Button open,run,pause,stop;
+    private final Button open,run,pause,stop,visual;
+    private Region region;
+    private final String regionScript;
+    private final CheckBox draft;
+    private String query,include="",results;
+    private final String finder,searchScript;
     private final List<String> notes=new ArrayList<>();
     private final Set<String> visited=new HashSet<>();
     private Plan worker;
     private SpeechSession speech;
     private String origin,expected;
     private long deadline;
-    private int generation;
+    private int generation,changes;
     private boolean held,closed;
 
     private String asset(String name)throws Exception{return Plan.read(context.getAssets().open(name)).trim();}
     Reading(Activity ctx,Plan.Config config)throws Exception {
         this.config=config;context=ctx;
-        script=asset("read.js");prompt=asset("reader.txt");
+        regionScript=asset("region.js");script=asset("read.js");finder=asset("finder.txt");searchScript=asset("search.js");prompt=asset("reader.txt");
         route=Pattern.compile(asset("route.txt"));
         restricted=Pattern.compile(asset("restricted.txt"),Pattern.CASE_INSENSITIVE);
         dialog=new Dialog(ctx,android.R.style.Theme_Material_Light_NoActionBar);
@@ -67,7 +72,8 @@ final class Reading {
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
                 String next=r.getUrl().toString();
-                return !sameSite(next) || (r.isForMainFrame() && expected!=null &&
+                if(!r.isForMainFrame())return !"https".equals(r.getUrl().getScheme()) || r.getUrl().getUserInfo()!=null;
+                return !sameSite(next) || (expected!=null &&
                     (!expected.equals(next) || !"GET".equals(r.getMethod())));
             }
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){
@@ -82,13 +88,17 @@ final class Reading {
         });
         web.setDownloadListener((a,b,c,d,e)->finish("不支持下载。"));
         panel.addView(web,new LinearLayout.LayoutParams(-1,0,1));
-        status=text(ctx,"先自行登录并打开文章。点击共享后，标题、路径、正文摘录和笔记会发往 "+
+        draft=new CheckBox(ctx);
+        draft.setText("将结果填入系统联系人备注草稿（不保存）");
+        draft.setTextSize(14);add(panel,draft,0);
+        status=text(ctx,"先自行登录。首页会填写并搜索任务中的词。分享标题、路径、正文摘录和笔记至 "+
             Uri.parse(config.endpoint).getAuthority()+"，自动打开同站文档，最多 48 页。",14);
         status.setTextIsSelectable(true);
         ScrollView scroll=new ScrollView(ctx);scroll.addView(status);
         panel.addView(scroll,-1,dp(ctx,116));
         LinearLayout buttons=row(ctx);
         run=button(ctx,"共享并阅读",true);pause=button(ctx,"暂停",false);stop=button(ctx,"关闭",false);
+        visual=button(ctx,"局部",false);part(buttons,visual,0);
         part(buttons,run,1);part(buttons,pause,0);part(buttons,stop,0);add(panel,buttons,6);
         pause.setEnabled(false);
         open.setOnClickListener(v->{
@@ -102,9 +112,19 @@ final class Reading {
             origin="https://"+u.getEncodedAuthority();
             web.loadUrl(page);
         });
+        visual.setOnClickListener(v->{
+            String current=web.getUrl();
+            if(closed || expected!=null || region!=null || !sameSite(current) || web.getProgress()!=100 ||
+                restricted.matcher(Uri.parse(current).getPath()).find() || Plan.sensitive(current)){
+                status.setText("请先打开加载完成的非敏感网页。");return;
+            }
+            address.setEnabled(false);open.setEnabled(false);run.setEnabled(false);visual.setEnabled(false);
+            draft.setEnabled(false);stop.setText("停止");status.setText("正在核对局部内容…");
+            region=new Region(dialog.getWindow(),web,config,regionScript,this::finish);region.start();
+        });
         run.setOnClickListener(v->begin());
         pause.setOnClickListener(v->hold());
-        stop.setOnClickListener(v->{if(expected!=null)finish("已停止");else close();});
+        stop.setOnClickListener(v->{if(expected!=null || region!=null)finish("已停止");else close();});
         dialog.setContentView(panel);
         dialog.setOnDismissListener(d->close());
     }
@@ -119,10 +139,10 @@ final class Reading {
     private void begin(){
         if(closed || expected!=null)return;
         String current=web.getUrl();
-        if(!allowed(current,"") || web.getProgress()!=100){status.setText("请先打开加载完成的文档、文章或章节页。");return;}
+        if((!allowed(current,"") && !(origin+"/").equals(current)) || web.getProgress()!=100){status.setText("请先打开加载完成的站点首页或文章。");return;}
         expected=current;deadline=SystemClock.elapsedRealtime()+3600000;
         open.setEnabled(false);run.setEnabled(false);pause.setEnabled(true);stop.setText("停止");
-        address.setEnabled(false);
+        address.setEnabled(false);draft.setEnabled(false);visual.setEnabled(false);
         web.setKeepScreenOn(true);
         if(config.talk){
             speech=new SpeechSession(context,signal->{
@@ -161,17 +181,63 @@ final class Reading {
         CookieManager.getInstance().removeAllCookies(null);
     }
     private void finish(String message){
+        if(region!=null){region.close();region=null;}
         invalidate();expected=null;held=false;
         if(speech!=null)speech.close();speech=null;
         if(closed)return;
-        notes.clear();visited.clear();
+        notes.clear();visited.clear();query=results=null;changes=0;include="";draft.setEnabled(true);
         web.setKeepScreenOn(false);
         status.setText(message);((ScrollView)status.getParent()).scrollTo(0,0);
-        address.setEnabled(true);open.setEnabled(true);pause.setEnabled(false);pause.setText("暂停");
+        visual.setEnabled(true);address.setEnabled(true);open.setEnabled(true);pause.setEnabled(false);pause.setText("暂停");
         stop.setText("关闭");run.setEnabled(true);
     }
     private boolean current(int ticket){
         return !closed && ticket==generation && expected!=null && !held;
+    }
+    static boolean keyword(String goal,String value){
+        return value!=null && value.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} -]{0,63}") &&
+            goal.contains(value) && !Plan.sensitive(value);
+    }
+    private void search(int ticket){
+        status.setText("正在从任务提取搜索词…");
+        final Plan.Config active=config;
+        final Plan call=new Plan();worker=call;
+        new Thread(()->{
+            try{
+                JSONObject proposal=new JSONObject(call.ask(active,Plan.messages(active,finder,active.goal)));
+                String term=proposal.getString("query"),filter=proposal.getString("include");
+                if(!keyword(active.goal,term) || (!filter.isEmpty() && !keyword(active.goal,filter)))throw new JSONException("invalid keyword");
+                ui.post(()->{
+                    if(!current(ticket))return;
+                    if(!expected.equals(web.getUrl())){finish("首页发生变化，已停止。");return;}
+                    web.evaluateJavascript(searchScript+"("+JSONObject.quote(term)+")",raw->{
+                        if(!current(ticket))return;
+                        if(!expected.equals(web.getUrl()) || raw==null || !raw.matches("\"(term|q|query)\"")){
+                            finish("没有可用的空白搜索框，请检查当前页面。");return;
+                        }
+                        query=term;include=filter;
+                        results=origin+"/search?"+raw.substring(1,raw.length()-1)+"="+Uri.encode(term);
+                        status.setText("搜索 · "+term+" · 筛选 "+filter);
+                        expected=results;web.loadUrl(results);
+                        ui.postDelayed(()->observe(ticket,0,null),350);
+                    });
+                });
+            }catch(Exception ex){ui.post(()->{if(current(ticket))finish("请检查网络，并在任务中明确搜索词和标题筛选条件。");});}
+        }).start();
+    }
+    private void handoff(String answer){
+        if(Plan.sensitive(answer.replace('\n',' ').replace('\r',' '))){
+            status.append("\n包含疑似敏感内容，未转入草稿。");return;
+        }
+        Intent edit=new Intent(Intent.ACTION_INSERT).setType(android.provider.ContactsContract.Contacts.CONTENT_TYPE);
+        edit.putExtra(android.provider.ContactsContract.Intents.Insert.NOTES,answer);
+        // Only the system contact editor receives the draft. Never save it.
+        android.content.pm.ResolveInfo handler=context.getPackageManager().resolveActivity(edit,android.content.pm.PackageManager.MATCH_SYSTEM_ONLY);
+        if(handler==null || handler.activityInfo==null || "android".equals(handler.activityInfo.packageName)){
+            status.append("\n没有唯一的系统联系人编辑器。");return;
+        }
+        try{context.startActivity(edit.setClassName(handler.activityInfo.packageName,handler.activityInfo.name));}
+        catch(RuntimeException e){status.append("\n无法打开联系人。");}
     }
     private void observe(int ticket,int attempt,JSONObject prior){
         observe(ticket,attempt,prior,null);
@@ -184,6 +250,7 @@ final class Reading {
         if(web.getProgress()!=100 || !expected.equals(web.getUrl())){
             ui.postDelayed(()->observe(ticket,attempt+1,prior),300);return;
         }
+        if(expected.equals(origin+"/")){search(ticket);return;}
         web.evaluateJavascript(script,raw->{
             if(!current(ticket))return;
             try {
@@ -201,14 +268,30 @@ final class Reading {
                 for(int i=0;i<links.length();i++){
                     JSONObject link=links.getJSONObject(i);
                     String href=link.getString("href"),name=link.getString("name");
+                    if(expected.equals(results) && !(name+" "+Uri.parse(href).getPath()).toLowerCase(Locale.ROOT).contains(include.toLowerCase(Locale.ROOT)))continue;
                     if(allowed(href,name) && !visited.contains(href) && !expected.equals(href))
                         safe.put(new JSONObject().put("id",safe.length()+1).put("name",name).put("path",href.substring(origin.length())));
                 }
                 JSONObject input=new JSONObject().put("goal",config.goal).put("notes",new JSONArray(notes))
                     .put("title",page.getString("title")).put("path",expected.substring(origin.length()))
                     .put("excerpt",body.substring(0,Math.min(2800,body.length()))).put("links",safe);
+                if(query!=null)input.put("search",new JSONObject().put("query",query).put("include",include));
+                if(expected.equals(results)){
+                    if(safe.length()==0){finish("没有符合条件的文档。");return;}
+                    input.put("excerpt","Filtered search results. Open a matching article.");
+                    status.setText("筛选 · "+include+" · "+safe.length()+" 项");
+                }
                 if(prior!=null){
-                    if(!prior.getString("snapshot").equals(input.toString()))throw new JSONException("changed");
+                    if(!prior.getString("snapshot").equals(input.toString())){
+                        // Hydrated code and table widgets can replace text after
+                        // two identical samples. Reject the stale plan before
+                        // any action. Never replay a search, link or handoff.
+                        if(++changes>2){finish("同一页反复变化，已停止。");return;}
+                        status.setText("页面已重排，重新核对当前页…");
+                        ui.postDelayed(()->observe(ticket,0,null),400);
+                        return;
+                    }
+                    changes=0;
                     accept(ticket,input,prior.getJSONObject("decision"));return;
                 }
                 String snapshot=input.toString();
@@ -241,7 +324,10 @@ final class Reading {
         String op=decision.getString("operation"),note=decision.getString("summary").trim();
         if(note.isEmpty() || note.length()>2400)throw new JSONException("note");
         if(op.equals("done") || op.equals("blocked")){
-            finish(op+" · "+(notes.size()+1)+" · "+page.getString("path")+"\n"+note+"\n\n"+String.join("\n",notes));return;
+            if(op.equals("done") && expected.equals(results))throw new JSONException("result not inspected");
+            boolean transfer=op.equals("done") && draft.isChecked();
+            finish(op+" · "+(notes.size()+1)+" · "+page.getString("path")+"\n"+note+"\n\n"+String.join("\n",notes));
+            if(transfer)handoff(note);return;
         }
         if(!op.equals("visit") || !(decision.get("target") instanceof Integer) || note.length()>300)
             throw new JSONException("operation");

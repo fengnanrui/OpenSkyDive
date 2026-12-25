@@ -12,7 +12,7 @@ final class Frame {
     final Bitmap bitmap;
     final String jpeg;
     final Rect area;
-    private Frame(Bitmap image,Rect bounds) {
+    Frame(Bitmap image,Rect bounds) {
         area=new Rect(bounds);
         float scale=Math.min(1f,1152f/Math.max(image.getWidth(),image.getHeight()));
         bitmap=Bitmap.createScaledBitmap(image,Math.max(1,Math.round(image.getWidth()*scale)),Math.max(1,Math.round(image.getHeight()*scale)),true);
