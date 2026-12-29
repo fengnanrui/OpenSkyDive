@@ -25,6 +25,8 @@ final class Conversation implements AutoCloseable {
     private long onset;
     private final ByteArrayOutputStream utterance=new ByteArrayOutputStream();
     private int sound,quiet;
+    // Keep the leading consonant even if the first frames were quiet.
+    private final ArrayDeque<byte[]> lead=new ArrayDeque<>();
     private boolean speaking,overflow;
     static boolean supported(Plan.Config c){return c.cloud() && (API+"chat/completions").equals(c.endpoint);}
     Conversation(Plan.Config c,Consumer<String> signal,Consumer<String> status){
@@ -40,25 +42,33 @@ final class Conversation implements AutoCloseable {
         for(int i=0;i<frame.length;i+=2){
             int v=(frame[i]&255)|(frame[i+1]<<8);power+=(long)v*v;
         }
+        if(!speaking){
+            if(lead.size()==10)lead.removeFirst();
+            lead.addLast(frame.clone());
+        }
         if(power/VoiceAudio.FRAME>300*300){
             sound++;quiet=0;
             if(!speaking && sound>=4){
                 speaking=true;
+                lead.removeLast();
+                for(byte[] prior:lead)utterance.write(prior,0,prior.length);
+                lead.clear();
                 ui.post(()->{
                     if(!listening)return;
                     onset=SystemClock.elapsedRealtime();cancel();busy=true;echo.begin();
                     signal.accept("interrupt");status.accept("正在听 · 任务已暂停");
                 });
             }
-        }else quiet++;
-        if(sound==0)return;
+        }else{
+            if(!speaking){sound=0;return;}
+            quiet++;
+        }
+        if(!speaking)return;
         if(utterance.size()>=VoiceAudio.RATE*2*30)overflow=true;
         if(!overflow)utterance.write(frame,0,frame.length);
-        if(quiet>=(speaking?32:5)){
-            if(speaking){
-                byte[] pcm=overflow || sound<7?null:utterance.toByteArray();
-                ui.post(()->{if(listening && busy)transcribe(pcm);});
-            }
+        if(quiet>=32){
+            byte[] pcm=overflow || sound<7?null:utterance.toByteArray();
+            ui.post(()->{if(listening && busy)transcribe(pcm);});
             sound=quiet=0;speaking=overflow=false;utterance.reset();
         }
     }

@@ -142,7 +142,9 @@ struct VoiceInput {
         guard !phrase.isEmpty, !Conversation.isStop(words),
               !Conversation.isPause(words) else { return false }
         let reference=Conversation.normalized(cue)
-        if phrase.contains(where: { $0.asciiValue == nil }) { return reference.contains(phrase) }
+        if phrase.contains(where: { $0.asciiValue == nil }) {
+            return reference.replacingOccurrences(of:" ",with:"").contains(phrase.replacingOccurrences(of:" ",with:""))
+        }
         return (" "+reference+" ").contains(" "+phrase+" ")
     }
     var onWords: (String,Bool) -> Void = { _,_ in }

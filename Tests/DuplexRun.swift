@@ -43,7 +43,8 @@ import AVFoundation
                   !Duplex.isEcho("choose east",of:"Choose West."),
                   !Duplex.isEcho("请停止！",of:"请停止。"),
                   !Duplex.isEcho("pause",of:"Please pause.") else {throw Problem("Echo filter interrupted a control")}
-            guard Conversation.isPause("先暂停！"),Conversation.isPause("Hold on."),
+            guard Duplex.isEcho("繼續",of:"请继续执行"), Duplex.isEcho("继续执行",of:"继续，执行"),
+                  Conversation.isPause("暫停。"),Conversation.isStop("別動"),Conversation.isPause("先暂停！"),Conversation.isPause("Hold on."),
                   !Duplex.isEcho("稍等一下",of:"请稍等一下"),
                   !Conversation.isPause("Do not pause") else { throw Problem("Pause was lost in echo filtering") }
             print("PASS own speech filtered, corrections and stop remain available")

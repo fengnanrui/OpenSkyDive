@@ -53,6 +53,35 @@ public final class Access extends AccessibilityService implements Runner.Host {
             render("前台窗口已切换，任务停止。",false,true);
         }
     }
+    // Never search the address book. Match just the new note, locally and
+    // byte-for-byte, before selecting a literal supplied by the user.
+    void selectNote(String app,String answer,String focus){
+        int start=answer.indexOf(focus);
+        if(start<0 || focus.isEmpty())return;
+        android.os.Handler ui=new android.os.Handler(getMainLooper());
+        ui.postDelayed(new Runnable(){
+            int retries=25;
+            @Override public void run(){
+                if(instance!=Access.this || panel!=null)return;
+                AccessibilityNodeInfo root=getRootInActiveWindow();
+                if(root!=null && app.contentEquals(Screen.str(root.getPackageName()))){
+                    for(AccessibilityNodeInfo item:root.findAccessibilityNodeInfosByText(focus)){
+                        if(!item.isEditable() || item.isPassword() || !item.isVisibleToUser() ||
+                            !app.contentEquals(Screen.str(item.getPackageName())) || item.getText()==null || !answer.contentEquals(item.getText()))continue;
+                        android.os.Bundle b=new android.os.Bundle();
+                        b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,start);
+                        b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,start+focus.length());
+                        if(item.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION,b) && item.refresh() &&
+                            item.getTextSelectionStart()==start && item.getTextSelectionEnd()==start+focus.length()){
+                            Toast.makeText(Access.this,"已核对备注选区 · "+focus,Toast.LENGTH_SHORT).show();return;
+                        }
+                    }
+                }else if(root!=null && !getPackageName().contentEquals(Screen.str(root.getPackageName())))return;
+                if(--retries>0)ui.postDelayed(this,200);
+                else Toast.makeText(Access.this,"未能核对备注选区",Toast.LENGTH_SHORT).show();
+            }
+        },300);
+    }
     private boolean allowed(String app) {
         return !app.isEmpty() && !app.equals(getPackageName()) && !app.equals("android") &&
             !app.matches("(?i).*(settings|systemui|permissioncontroller|packageinstaller|keyguard|launcher|keyboard|inputmethod|password|authenticator|bitwarden|keepass|1password|wallet|bank|termux|installer|payment|securitycenter).*");

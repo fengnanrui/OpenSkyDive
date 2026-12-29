@@ -322,7 +322,9 @@ private final class ReplyPanel: NSPanel {
     }
 
     static func normalized(_ text:String) -> String {
-        text.lowercased().components(separatedBy:.punctuationCharacters.union(.whitespacesAndNewlines))
+        text.lowercased().replacingOccurrences(of:"暫停",with:"暂停")
+            .replacingOccurrences(of:"繼續",with:"继续").replacingOccurrences(of:"執行",with:"执行")
+            .replacingOccurrences(of:"別動",with:"别动").components(separatedBy:.punctuationCharacters.union(.whitespacesAndNewlines))
             .filter { !$0.isEmpty }.joined(separator:" ")
     }
 

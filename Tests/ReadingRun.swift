@@ -39,6 +39,34 @@ import WebKit
         guard let links=result["links"] as? [[String:String]],links.count==1,
               links.first?["href"]=="https://example.org/docs/b" else {print("FAIL article links");exit(1)}
         print("PASS no cross-origin, handler or download links")
+        let region=try String(contentsOfFile:"Ports/shared/region.js",encoding:.utf8)
+        let visible=try await web.callAsyncJavaScript("""
+            const regions=\(region)
+            const canvas=document.createElement('canvas'), cover=document.createElement('button')
+            canvas.style='position:fixed;left:0;top:0;width:300px;height:200px'
+            cover.style='position:fixed;left:0;top:0;width:60px;height:50px;opacity:0'
+            document.body.append(canvas,cover)
+            const ok=regions([500,500])?.regions.length===1 && regions([100,100])===null
+            canvas.remove()
+            cover.remove()
+            return ok
+            """,arguments:[:],in:nil,contentWorld:.defaultClient)
+        guard visible as? Bool==true else {print("FAIL covered canvas point");exit(1)}
+        print("PASS transparent overlay blocks a corner tap despite a visible center")
+        let search=try String(contentsOfFile:"Ports/shared/search.js",encoding:.utf8)
+        let fill=try await web.callAsyncJavaScript("""
+            const fill=\(search)
+            document.body.insertAdjacentHTML("beforeend",'<form action="/search"><input type="search" name="q"></form>')
+            const box=document.querySelector('input[name=q]')
+            if (fill('first',location.href + '/other') !== null || box.value) return false
+            if (fill('AWS',location.href) !== 'q' || box.value !== 'AWS') return false
+            if (fill('overwrite',location.href) !== null || box.value !== 'AWS') return false
+            box.value=''
+            document.querySelector('input').type='password'
+            return fill('secret',location.href) === null && !box.value
+            """,arguments:[:],in:nil,contentWorld:.defaultClient)
+        guard fill as? Bool==true else {print("FAIL article field guards");exit(1)}
+        print("PASS exact article, no overwrite, no submit, no protected form")
         _=try await web.evaluateJavaScript("document.querySelector('input').type='password'; true")
         let protected=try await web.callAsyncJavaScript("return "+js,arguments:[:],in:nil,contentWorld:.defaultClient)
         guard protected is NSNull || protected==nil else {print("FAIL login detection");exit(1)}

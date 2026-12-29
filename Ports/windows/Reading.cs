@@ -52,6 +52,63 @@ namespace OpenSkyDive {
             area=System.Drawing.Rectangle.FromLTRB((int)Math.Ceiling(box.Left),(int)Math.Ceiling(box.Top),(int)box.Right,(int)box.Bottom);
             return address;
         }
+        internal sealed class Crop {
+            internal string page,source;
+            internal bool embedded;
+            internal System.Drawing.Rectangle rect;
+            internal Visual frame;
+            internal AutomationElement element;
+            internal void Tap(int x,int y,CancellationToken token){
+                var point=new System.Windows.Point(rect.X+x*(rect.Width-1)/1000,rect.Y+y*(rect.Height-1)/1000);
+                var hit=AutomationElement.FromPoint(point);
+                while(hit!=null && !Automation.Compare(hit,element)){
+                    var type=hit.Current.ControlType;
+                    if(hit.Current.IsPassword || type==ControlType.Button || type==ControlType.Hyperlink ||
+                       type==ControlType.Edit || type==ControlType.Document)throw new InvalidDataException();
+                    hit=TreeWalker.RawViewWalker.GetParent(hit);
+                }
+                if(hit==null)throw new InvalidDataException();
+                frame.Dispatch(new[]{x,y},token);
+            }
+            internal bool Same(Crop other){
+                return page==other.page && source==other.source && embedded==other.embedded && rect==other.rect;
+            }
+        }
+        internal Crop Capture(CancellationToken token){
+            System.Drawing.Rectangle viewport;
+            var page=View(token,out viewport);
+            var root=AutomationElement.FromHandle(content);
+            var candidates=new List<Crop>();
+            var nodes=root.FindAll(TreeScope.Descendants,new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document),
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Image)));
+            foreach(AutomationElement node in nodes){
+                token.ThrowIfCancellationRequested();
+                var box=node.Current.BoundingRectangle;
+                if(node.Current.IsOffscreen || box.IsEmpty)continue;
+                var rect=System.Drawing.Rectangle.Intersect(viewport,System.Drawing.Rectangle.FromLTRB(
+                    (int)Math.Ceiling(box.Left),(int)Math.Ceiling(box.Top),(int)box.Right,(int)box.Bottom));
+                if(rect.Width<100 || rect.Height<60)continue;
+                bool embedded=node.Current.ControlType==ControlType.Document;
+                string source=page;
+                if(embedded){
+                    object value;Uri site;
+                    if(!node.TryGetCurrentPattern(ValuePattern.Pattern,out value))continue;
+                    source=((ValuePattern)value).Current.Value;
+                    if(source==page || !Uri.TryCreate(source,UriKind.Absolute,out site) || site.Scheme!="https" ||
+                       site.UserInfo!="" || Restricted.IsMatch(site.AbsolutePath) || Planner.Private(source))continue;
+                }
+                var parent=TreeWalker.ControlViewWalker.GetParent(node);
+                while(parent!=null && parent.Current.ControlType!=ControlType.Document &&
+                      parent.Current.ControlType!=ControlType.Button && parent.Current.ControlType!=ControlType.Hyperlink)
+                    parent=TreeWalker.ControlViewWalker.GetParent(parent);
+                if(parent==null || parent.Current.ControlType!=ControlType.Document || CheckSite(parent)!=page)continue;
+                candidates.Add(new Crop{element=node,page=page,source=source,embedded=embedded,rect=rect});
+            }
+            var chosen=candidates.OrderByDescending(c=>c.rect.Width*c.rect.Height).First();
+            chosen.frame=new Visual(handle,chosen.rect);
+            return chosen;
+        }
         internal bool Home(CancellationToken token){
             Validate();
             var url=CheckSite(Document(AutomationElement.FromHandle(content),token));
@@ -61,10 +118,11 @@ namespace OpenSkyDive {
             return word!=null && Regex.IsMatch(word,@"\A[\p{L}\p{N}][\p{L}\p{N} -]{0,63}\z") &&
                 goal.Contains(word) && !Planner.Private(word);
         }
-        internal void Search(string query,CancellationToken token){
+        internal void Search(string query,CancellationToken token,string article=null){
+            string targetURL=article==null?origin+"/":origin+article;
             Validate();
             var doc=Document(AutomationElement.FromHandle(content),token);
-            if(CheckSite(doc)!=origin+"/" || doc.FindFirst(TreeScope.Descendants,
+            if(CheckSite(doc)!=targetURL || doc.FindFirst(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.IsPasswordProperty,true))!=null)throw new InvalidDataException();
             var controls=doc.FindAll(TreeScope.Descendants,new OrCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
@@ -79,11 +137,11 @@ namespace OpenSkyDive {
             token.ThrowIfCancellationRequested();
             value.SetValue(query);
             Validate();
-            if(CheckSite(Document(AutomationElement.FromHandle(content),token))!=origin+"/" ||
+            if(CheckSite(Document(AutomationElement.FromHandle(content),token))!=targetURL ||
                value.Current.Value!=query || button.Current.IsOffscreen || !button.Current.IsEnabled)
                 throw new InvalidDataException();
             token.ThrowIfCancellationRequested();
-            invoke.Invoke();
+            if(article==null)invoke.Invoke();
         }
         internal Page ReadPage(string expected,HashSet<string> visited,CancellationToken token,string query=null,string include="") {
             Validate();
@@ -160,6 +218,100 @@ namespace OpenSkyDive {
         readonly List<string> notes=new List<string>();
         readonly HashSet<string> visited=new HashSet<string>();
         string expected,query,include="";
+        internal string Focus {get;private set;}
+        static readonly Regex Unsafe=new Regex(Planner.Resource("unsafe-pick").Trim(),RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        internal static bool Quoted(string task,string word){
+            return !String.IsNullOrWhiteSpace(word) && word.Length>=2 && word.Length<=64 &&
+                !Planner.Private(word) && !Unsafe.IsMatch(word) &&
+                (task.Contains("\""+word+"\"") || task.Contains("“"+word+"”") || task.Contains("「"+word+"」"));
+        }
+        internal async Task<string> Select(Target target,Uri url,string key,string model,string goal,Action<string> progress,CancellationToken token){
+            Answer=null;
+            var shot=await Task.Run(()=>target.Capture(token),token);
+            token.ThrowIfCancellationRequested();
+            if(!shot.frame.Preview(null,"仅在可信区域点选引号内的图例或选项（最多四次），连续分享至 "+url.Host))
+                return "已取消。";
+            token.ThrowIfCancellationRequested();
+            progress("返回选中的浏览器…");
+            shot.frame.Activate();
+            await Task.Delay(500,token);
+            var json=new JavaScriptSerializer();
+            var attempted=new List<string>();
+            int changes=0;
+            while(true){
+                string selected=null,op=null;
+                int x=0,y=0;
+                object candidate=null;
+                progress("检查已选区域 · "+String.Join(" → ",attempted));
+                for(int pass=0;pass<2;pass++){
+                    string text=json.Serialize(new{goal,attempted,candidate});
+                    object[] body={new {type="text",text},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+shot.frame.jpeg}}};
+                    string raw=await Task.Run(()=>Planner.Ask(url,key,Planner.Messages(model,Planner.Resource("pick"),body,url),token),token);
+                    token.ThrowIfCancellationRequested();
+                    var obj=(Dictionary<string,object>)json.DeserializeObject(raw);
+                    var action=obj["operation"] as string;
+                    if(pass==0 && action=="done" && attempted.Count>0){
+                        string summary=obj["summary"] as string;
+                        if(String.IsNullOrWhiteSpace(summary) || summary.Length>600 || Planner.Private(summary))throw new InvalidDataException();
+                        return "done · "+String.Join(" → ",attempted)+Environment.NewLine+summary;
+                    }
+                    if(action!="option" && action!="legend")throw new InvalidDataException();
+                    var label=obj["label"] as string;
+                    if((action=="option" && !shot.embedded) ||
+                       !Quoted(goal,label) || attempted.Count>=4 || attempted.Contains(label) ||
+                       !(obj["x"] is int) || !(obj["y"] is int))throw new InvalidDataException();
+                    int a=(int)obj["x"],b=(int)obj["y"];
+                    if(a<5 || a>995 || b<5 || b>995)throw new InvalidDataException();
+                    if(pass==0){x=a;y=b;selected=label;op=action;candidate=obj;}
+                    else if(action!=op || label!=selected || Math.Abs(a-x)>30 || Math.Abs(b-y)>30)throw new InvalidDataException();
+                }
+                progress("正在点选 · "+selected);
+                var fresh=await Task.Run(()=>target.Capture(token),token);
+                if(!shot.Same(fresh))throw new InvalidDataException();
+                if(fresh.frame.jpeg!=shot.frame.jpeg){
+                    if(++changes>2)throw new InvalidDataException();
+                    shot=fresh;continue;
+                }
+                await Task.Run(()=>fresh.Tap(x,y,token),token);
+                attempted.Add(selected);
+                await Task.Delay(1700,token);
+                var after=await Task.Run(()=>target.Capture(token),token);
+                if(!shot.Same(after) || after.frame.jpeg==shot.frame.jpeg)throw new InvalidDataException();
+                shot=after;
+            }
+        }
+        internal static bool Locate(string file,string answer,string word,CancellationToken token){
+            var root=AutomationElement.RootElement;
+            for(int i=0;i<25;i++){
+                if(token.WaitHandle.WaitOne(200))token.ThrowIfCancellationRequested();
+                var windows=root.FindAll(TreeScope.Children,Condition.TrueCondition);
+                foreach(AutomationElement window in windows){
+                    try {
+                        if(!window.Current.Name.Contains(Path.GetFileNameWithoutExtension(file)))continue;
+                        using(var process=System.Diagnostics.Process.GetProcessById(window.Current.ProcessId))
+                            if(!process.ProcessName.Equals("notepad",StringComparison.OrdinalIgnoreCase))continue;
+                        var fields=window.FindAll(TreeScope.Descendants,new OrCondition(
+                            new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document),
+                            new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit)));
+                        foreach(AutomationElement edit in fields){
+                            object pattern;
+                            if(edit.Current.IsOffscreen || edit.Current.IsPassword || !edit.TryGetCurrentPattern(TextPattern.Pattern,out pattern))continue;
+                            var text=(TextPattern)pattern;
+                            var content=text.DocumentRange;
+                            if(Regex.Replace(content.GetText(3000).TrimEnd('\r','\n'),@"\r\n?","\n")!=answer.Replace("\r\n","\n"))continue;
+                            var range=content.FindText(word,false,false);
+                            if(range==null)continue;
+                            token.ThrowIfCancellationRequested();
+                            range.Select();
+                            if(text.GetSelection().Any(s=>s.GetText(-1)==word))return true;
+                        }
+                    }catch(ElementNotAvailableException){
+                        // The modern Notepad replaces its startup window and tab while opening the file.
+                    }
+                }
+            }
+            return false;
+        }
         internal async Task<string> Inspect(Target target,Uri url,string key,string model,string goal,Action<string> progress,CancellationToken token){
             Answer=null;
             System.Drawing.Rectangle area=System.Drawing.Rectangle.Empty;
@@ -186,14 +338,18 @@ namespace OpenSkyDive {
             Answer=evidence;
             return "done · snapshot"+Environment.NewLine+evidence;
         }
-        internal async Task<string> Run(Target target,Uri url,string key,string model,string goal,Action<string> progress,CancellationToken token) {
+        internal async Task<string> Run(Target target,Uri url,string key,string model,string goal,Action<string> progress,CancellationToken token,bool draft) {
             var json=new JavaScriptSerializer();
+            Answer=null;
             if(expected==null && await Task.Run(()=>target.Home(token),token)){
                 progress("正在提取站内搜索词…");
                 var response=await Planner.Ask(url,key,Planner.Messages(model,Planner.Resource("finder"),goal,url),token);
                 var terms=(Dictionary<string,object>)json.DeserializeObject(response);
                 query=terms["query"] as string;include=terms["include"] as string;
                 if(!Target.SearchWord(goal,query) || (include!="" && !Target.SearchWord(goal,include)))throw new InvalidDataException();
+                object word;
+                Focus=terms.TryGetValue("focus",out word)?word as string:"";
+                if(!String.IsNullOrEmpty(Focus) && (!Target.SearchWord(goal,Focus) || !Quoted(goal,Focus)))throw new InvalidDataException();
                 progress("搜索 · "+query+" · "+include);
                 token.ThrowIfCancellationRequested();
                 await Task.Run(()=>target.Search(query,token),token);
@@ -232,7 +388,15 @@ namespace OpenSkyDive {
                     var fresh=await Task.Run(()=>target.ReadPage(expected,visited,token,query,include),token);
                     token.ThrowIfCancellationRequested();
                     if(fresh.excerpt!=page.excerpt)throw new InvalidDataException();
-                    if(op=="done")Answer=note;
+                    if(op=="done"){
+                        if(draft && !String.IsNullOrEmpty(Focus)){
+                            if(query==null || !note.Contains(Focus) || !Quoted(goal,Focus))throw new InvalidDataException();
+                            await Task.Run(()=>target.Search(Focus,token,expected),token);
+                            token.ThrowIfCancellationRequested();
+                            progress("已填写，未提交 · "+Focus);
+                        }
+                        Answer=note;
+                    }
                     return op+" · "+(notes.Count+1)+" · "+page.path+Environment.NewLine+note+Environment.NewLine+
                         String.Join(Environment.NewLine,notes);
                 }

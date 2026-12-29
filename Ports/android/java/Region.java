@@ -10,6 +10,8 @@ import android.widget.*;
 import org.json.*;
 import java.io.*;
 import java.util.function.Consumer;
+import java.util.*;
+import java.util.regex.Pattern;
 
 // User-selected pixels only. No WebView bridge, frame DOM access, clipboard
 // or generated JavaScript. Native touch is confined to the WebView.
@@ -29,10 +31,13 @@ final class Region {
     private Frame original;
     private int index;
     private String label;
-    private boolean viewport;
+    private boolean viewport,selecting;
+    private final List<String> attempted=new ArrayList<>();
+    private final Consumer<String> progress;
     void inspect(){viewport=true;start();}
 
-    Region(Window window,WebView web,Plan.Config config,String script,Consumer<String> finish){
+    Region(Window window,WebView web,Plan.Config config,String script,Consumer<String> progress,Consumer<String> finish){
+        this.progress=progress;
         this.window=window;this.web=web;this.config=config;this.script=script;this.finish=finish;url=web.getUrl();
     }
     void close(){
@@ -59,7 +64,8 @@ final class Region {
     }
     private void sample(boolean checking,int[] gesture){
         if(!valid()){end("页面变化，已停止。");return;}
-        web.evaluateJavascript(script,raw->{
+        String tap=selecting && gesture!=null?"["+gesture[0]+","+gesture[1]+"]":"null";
+        web.evaluateJavascript(script+"("+tap+")",raw->{
             if(stopped)return;
             try{
                 JSONObject data=new JSONObject(raw);
@@ -82,7 +88,13 @@ final class Region {
                         end("局部画面为空或不可读，没有发送图像。");return;
                     }
                     Frame now=new Frame(crop,r);
-                    if(checking){
+                    if(selecting && !checking){
+                        if(!geometry.equals(raw) || !original.area.equals(r) || original.bitmap.sameAs(now.bitmap)){
+                            end("控件移动或操作后无变化，已停止。");return;
+                        }
+                        original=now;
+                        try{ask();}catch(Exception e){end("无法复核，已停止。");}
+                    }else if(checking){
                         if(!geometry.equals(raw) || !original.area.equals(r) || !original.bitmap.sameAs(now.bitmap)){
                             end("局部内容变化，旧操作已取消。");return;
                         }
@@ -135,11 +147,62 @@ final class Region {
             })
             .setNegativeButton("停止",(d,i)->end("已取消局部操作。")).setOnCancelListener(d->end("已取消。"));
         if(gesture==null && count>1)dialog.setNeutralButton("下一区域",(d,i)->{index=(index+1)%count;sample(false,null);});
+        if(!viewport && gesture==null && count==1 &&
+            (label.startsWith("canvas ") || label.startsWith("iframe "))){
+            dialog.setMessage(message+" 连续点选会再分享该区域的后续画面，最多点选四个引号内的图例或选项。")
+                .setNeutralButton("连续点选",(d,i)->{selecting=true;ui.postDelayed(()->sample(true,null),150);});
+        }
         preview=dialog.create();
         preview.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         preview.show();
     }
+    static boolean permitted(String goal,String name,Pattern unsafe){
+        return name.length()>=2 && name.length()<=64 && !name.trim().isEmpty() && !Plan.sensitive(name) &&
+            !unsafe.matcher(name).find() && (goal.contains("\""+name+"\"") || goal.contains("“"+name+"”") || goal.contains("「"+name+"」"));
+    }
+    private void select()throws Exception{
+        String prompt=Plan.read(web.getContext().getAssets().open("pick.txt"));
+        Pattern unsafe=Pattern.compile(Plan.read(web.getContext().getAssets().open("unsafe-pick.txt")).trim(),Pattern.CASE_INSENSITIVE);
+        String jpeg=original.jpeg;
+        JSONObject input=new JSONObject().put("goal",config.goal).put("attempted",new JSONArray(attempted));
+        progress.accept("检查可见选项 · 已点选 "+String.join(" → ",attempted));
+        new Thread(()->{
+            try{
+                String name=null,op=null;
+                int[] point=null;
+                for(int pass=0;pass<2;pass++){
+                    JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text",input.toString()))
+                        .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url","data:image/jpeg;base64,"+jpeg)));
+                    JSONObject reply=new JSONObject(worker.ask(config,Plan.messages(config,prompt,content)));
+                    String action=reply.getString("operation");
+                    if(pass==0 && action.equals("done") && !attempted.isEmpty()){
+                        String summary=reply.getString("summary");
+                        if(summary.trim().isEmpty() || summary.length()>600 || Plan.sensitive(summary))throw new IOException();
+                        ui.post(()->end(valid()?"done · "+String.join(" → ",attempted)+" · "+summary:"页面已变化。"));return;
+                    }
+                    String candidate=reply.getString("label");
+                    if(!(action.equals("legend") || (action.equals("option") && label.startsWith("iframe "))) ||
+                        attempted.size()>=4 || attempted.contains(candidate) || !permitted(config.goal,candidate,unsafe) ||
+                        !(reply.get("x") instanceof Integer) || !(reply.get("y") instanceof Integer))throw new IOException();
+                    int x=reply.getInt("x"),y=reply.getInt("y");
+                    if(x<5 || x>995 || y<5 || y>995)throw new IOException();
+                    if(pass==0){
+                        point=new int[]{x,y};name=candidate;op=action;
+                        input.put("candidate",reply);
+                    }else if(!candidate.equals(name) || !action.equals(op) || Math.abs(x-point[0])>30 || Math.abs(y-point[1])>30)
+                        throw new IOException();
+                }
+                int[] tap=point;String target=name;
+                ui.post(()->{
+                    if(!valid()){end("网页已变化。");return;}
+                    attempted.add(target);progress.accept("正在点选 · "+target);
+                    sample(true,tap);
+                });
+            }catch(Exception e){ui.post(()->end("无法安全确认选项或结果，已停止。已尝试 "+String.join(" → ",attempted)));}
+        },"Pick").start();
+    }
     private void ask()throws Exception{
+        if(selecting){select();return;}
         if(viewport){
             String prompt=Plan.read(web.getContext().getAssets().open("inspect.txt"));
             String image=original.jpeg;
@@ -196,7 +259,8 @@ final class Region {
         else ui.postDelayed(()->{
             if(!valid()){end("操作已停止。");return;}
             touching=false;event(MotionEvent.ACTION_UP,x,y);
-            end("已派发一次手势，请核对网页结果。");
+            if(selecting)ui.postDelayed(()->sample(false,null),1700);
+            else end("已派发一次手势，请核对网页结果。");
         },55);
     }
 }

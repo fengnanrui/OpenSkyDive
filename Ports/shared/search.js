@@ -1,8 +1,8 @@
-(term => {
+((term, articleURL) => {
   // Resolve a public search box afresh. Never serialize a form: hidden
   // fields, private inputs and page-provided scripts must stay out of it.
-  if (!/^https:$/.test(location.protocol) || location.pathname !== '/' ||
-      location.search || location.hash || document.querySelector('input[type=password],input[autocomplete=one-time-code]')) return null
+  if (!/^https:$/.test(location.protocol) || (articleURL ? location.href !== articleURL : location.pathname !== '/') ||
+      location.search || location.hash || document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]')) return null
   const candidates = []
   for (const form of document.forms) {
     if (form.method !== 'get' || form.action !== location.origin + '/search' ||

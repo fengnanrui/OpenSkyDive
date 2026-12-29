@@ -65,6 +65,39 @@ Windows 和 Android 的无密钥指令使用“动作 控件名”，例如 `读
 4. 从已登录的首页出发，查找书目和章节中的指定内容，再对照地址、标题与正文独立核实。共享试用站会重置，内容和顺序可能变化。应先检查目标是否仍存在。
 5. 长时间测试逐轮记录起止时间、任务输入和独立读数。窗口被替换或写入结果不确定时要停下检查，不能将被中断的两次运行累加。网站任务和连续运行的应用任务应分别记录。
 
+## 0.14.0 连续点选与跨应用定位
+
+### 如何复测
+
+三端使用同一条指令，直连 `gpt-6.3-astra`。先在 [BookStack 试用站](https://demo.bookstackapp.com/login) 用站方提供的临时身份登录，回到首页，勾选本地草稿。登录、选择窗口和本次分享由测试端完成。随后只提交一次任务：
+
+> Search for server, filter results to titles containing Outage. Open the matching runbook. Write a short two-sentence comparison of the main and fallback plans mentioning AWS. Then prefill "AWS" in the article search field without submitting, and select "AWS" in the new local draft.
+
+三个运行环境都完成了站内搜索，在本地按标题或路径匹配结果，打开 Server Outage Plan，概括主备方案，回填文章的空搜索框并交给另一个应用。没有逐步审批、提交第二次搜索或保存联系人。
+
+| 最终包与运行环境 | 独立检查 |
+| --- | --- |
+| macOS，从挂载的签名 DMG 启动 | 应用报告文章页预填成功，辅助功能回读“文本编辑”选区为 AWS |
+| Windows 11 虚拟机，从安装器提取并比对内嵌程序，未执行安装向导 | UI Automation 回读 Edge 文章地址、框内 AWS、记事本文本与文件一致，选区为 AWS |
+| Android 临时模拟器，安装发行 APK 并与设备文件逐字节比对 | 从系统联系人备注回读选区第 57 至 60 位（左闭右开），内容为 AWS，放弃草稿 |
+
+另用两个独立的公开页面测试区域点选。两项都由模型看图定位、再次复核、派发真实点击并读取变化后的画面。开始前选择可信区域，任务中没有逐次批准。
+
+- [OpenStreetMap 法国站](https://www.openstreetmap.fr/contribuer/) 嵌入 `https://whatosm.pavie.info`。选择“Beginner”，再选“A few minutes”。核对前两项已完成，出现第三题“Where ?”和户外、远程两项。Mac 先配置允许嵌入的来源。
+- [Chart.js 柱状图](https://www.chartjs.org/docs/latest/samples/bar/vertical.html) 的图例绘制在画布内。要求隐藏“Dataset 1”，核对图例删除线和剩余蓝柱。示例每次加载的随机数不同，柱高为视觉估计。
+
+这些页面与登录任务分开运行。点选限当前可见区域、引号内的标签和最多四次不同选择。Mac 与 Android 检查顶层页面的落点和遮挡，Windows 依赖 Edge 提供的可访问性文档、图像和命中信息。嵌入来源和图像都不能证明内部控件的业务含义。误识别、跳转、页面动画、浏览器未暴露控件或多个区域同时出现时，可能无法操作。没有验证任意网站填表、自动登录或通用绘图。
+
+### 语音及回归
+
+全程关闭真实麦克风。Mac 和 Windows 增强了播报回声过滤与中文指令处理。Android 自由对话保留最近 200 毫秒声音，连续四帧达到门限才触发打断，减少短脉冲干扰和句首丢失。
+
+- Mac 163 项基础检查、5 项 WebKit 阅读检查、7 项中文对讲检查。合成语音在 PCM 播放中改动任务，Apple 本机模型把 West 改为 East，第二次打断在下一步前停止。
+- Windows 36 项检查，另有 6 项本地合成语音检查，覆盖播报中打断、暂停、继续、停止与恢复听写。
+- Android 69 项仪器检查，含真实触摸回执、透明遮挡、音频和停止。另用测试程序将本机合成的三段中文送入同一对话实现，直连 OpenAI 转写、对话与语音合成。三次在 AudioTrack 播放中分别插入问题、自由修改任务、恢复执行。测试程序未打入发行包。
+
+合成音频检查走测试输入，不能证明真机麦克风、扬声器回声、蓝牙、噪声或多人抢话效果。
+
 ## 0.13.0 语音对话与网页读图
 
 ### Android 自由对话

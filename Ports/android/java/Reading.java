@@ -28,7 +28,7 @@ final class Reading {
     private Region region;
     private final String regionScript;
     private final CheckBox draft;
-    private String query,include="",results;
+    private String query,include="",results,locate="";
     private final String finder,searchScript;
     private final List<String> notes=new ArrayList<>();
     private final Set<String> visited=new HashSet<>();
@@ -72,13 +72,14 @@ final class Reading {
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
                 String next=r.getUrl().toString();
+                if(region!=null)return true;
                 if(!r.isForMainFrame())return !"https".equals(r.getUrl().getScheme()) || r.getUrl().getUserInfo()!=null;
                 return !sameSite(next) || (expected!=null &&
                     (!expected.equals(next) || !"GET".equals(r.getMethod())));
             }
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){
                 if(closed)return;
-                if(!sameSite(url) || (expected!=null && !url.equals(expected))){
+                if(region!=null || !sameSite(url) || (expected!=null && !url.equals(expected))){
                     v.stopLoading();finish("已阻止跳转，停止分享。");
                 }
             }
@@ -123,7 +124,7 @@ final class Reading {
             draft.setEnabled(false);stop.setText("停止");status.setText("正在核对局部内容…");
             image.setEnabled(false);
             boolean transfer=draft.isChecked();
-            region=new Region(dialog.getWindow(),web,config,regionScript,result->{
+            region=new Region(dialog.getWindow(),web,config,regionScript,status::setText,result->{
                 finish(result);
                 if(transfer && result.startsWith("done · "))handoff(result.substring(7));
             });
@@ -161,7 +162,7 @@ final class Reading {
                     if(!held)hold();
                     if(signal.startsWith("edit:"))try{
                         Plan.Config correction=new Plan.Config(signal.substring(5),config.endpoint,config.key,config.model,false);
-                        correction.talk=true;correction.conversation=config.conversation;config=correction;
+                        correction.talk=true;correction.conversation=config.conversation;config=correction;locate="";
                         status.setText("已暂停 · "+config.goal+"\n说继续后从当前页接着阅读，保留已读笔记。");
                     }catch(Exception e){status.setText("修改无效，阅读仍暂停。");}
                 }
@@ -194,7 +195,7 @@ final class Reading {
         invalidate();expected=null;held=false;
         if(speech!=null)speech.close();speech=null;
         if(closed)return;
-        notes.clear();visited.clear();query=results=null;changes=0;include="";draft.setEnabled(true);
+        notes.clear();visited.clear();query=results=null;locate="";changes=0;include="";draft.setEnabled(true);
         web.setKeepScreenOn(false);
         status.setText(message);((ScrollView)status.getParent()).scrollTo(0,0);
         image.setEnabled(true);visual.setEnabled(true);address.setEnabled(true);open.setEnabled(true);pause.setEnabled(false);pause.setText("暂停");
@@ -224,7 +225,7 @@ final class Reading {
                         if(!expected.equals(web.getUrl()) || raw==null || !raw.matches("\"(term|q|query)\"")){
                             finish("没有可用的空白搜索框，请检查当前页面。");return;
                         }
-                        query=term;include=filter;
+                        query=term;include=filter;locate=proposal.optString("focus","");
                         results=origin+"/search?"+raw.substring(1,raw.length()-1)+"="+Uri.encode(term);
                         status.setText("搜索 · "+term+" · 筛选 "+filter);
                         expected=results;web.loadUrl(results);
@@ -234,7 +235,8 @@ final class Reading {
             }catch(Exception ex){ui.post(()->{if(current(ticket))finish("请检查网络，并在任务中明确搜索词和标题筛选条件。");});}
         }).start();
     }
-    private void handoff(String answer){
+    private void handoff(String answer){handoff(answer,"");}
+    private void handoff(String answer,String focus){
         if(Plan.sensitive(answer.replace('\n',' ').replace('\r',' '))){
             status.append("\n包含疑似敏感内容，未转入草稿。");return;
         }
@@ -245,7 +247,11 @@ final class Reading {
         if(handler==null || handler.activityInfo==null || "android".equals(handler.activityInfo.packageName)){
             status.append("\n没有唯一的系统联系人编辑器。");return;
         }
-        try{context.startActivity(edit.setClassName(handler.activityInfo.packageName,handler.activityInfo.name));}
+        try{
+            context.startActivity(edit.setClassName(handler.activityInfo.packageName,handler.activityInfo.name));
+            if(!focus.isEmpty() && Access.instance!=null)
+                Access.instance.selectNote(handler.activityInfo.packageName,answer,focus);
+        }
         catch(RuntimeException e){status.append("\n无法打开联系人。");}
     }
     private void observe(int ticket,int attempt,JSONObject prior){
@@ -335,7 +341,23 @@ final class Reading {
         if(op.equals("done") || op.equals("blocked")){
             if(op.equals("done") && expected.equals(results))throw new JSONException("result not inspected");
             boolean transfer=op.equals("done") && draft.isChecked();
-            finish(op+" · "+(notes.size()+1)+" · "+page.getString("path")+"\n"+note+"\n\n"+String.join("\n",notes));
+            String report=op+" · "+(notes.size()+1)+" · "+page.getString("path")+"\n"+note+"\n\n"+String.join("\n",notes);
+            String focus=locate;
+            if(transfer && !focus.isEmpty()){
+                if(query==null || Access.instance==null || !keyword(config.goal,focus) || !note.contains(focus) ||
+                    !Region.permitted(config.goal,focus,restricted) || !allowed(expected,"") || !expected.equals(web.getUrl())){
+                    finish("无法验证定位词、文章或无障碍权限。未填写。");return;
+                }
+                web.evaluateJavascript(searchScript+"("+JSONObject.quote(focus)+","+JSONObject.quote(expected)+")",raw->{
+                    if(!current(ticket))return;
+                    if(!expected.equals(web.getUrl()) || raw==null || !raw.matches("\"(term|q|query)\"")){
+                        finish("无法核对文章搜索框，未继续。");return;
+                    }
+                    finish(report+"\n已填写，未提交 · "+focus);handoff(note,focus);
+                });
+                return;
+            }
+            finish(report);
             if(transfer)handoff(note);return;
         }
         if(!op.equals("visit") || !(decision.get("target") instanceof Integer) || note.length()>300)

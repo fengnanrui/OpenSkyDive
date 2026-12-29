@@ -6,6 +6,7 @@ import WebKit
     private let session:Session
     private let browser=WebDesk()
     private let address=NSTextField(), goal=NSTextField(), frames=NSTextField()
+    private let pick=NSButton(checkboxWithTitle:"Pick options",target:nil,action:nil)
     private let visual=NSButton(checkboxWithTitle:"Read visible image",target:nil,action:nil)
     private let status=NSTextView()
     private var displayedEndpoint=""
@@ -19,7 +20,7 @@ import WebKit
     private var request=""
     private let draft=NSButton(checkboxWithTitle:"TextEdit draft",target:nil,action:nil)
     private struct Search: Codable {
-        let query:String,include:String
+        let query:String,include:String,focus:String?
         func validate(_ request:String) throws {
             guard !query.isEmpty, [query,include].allSatisfy({ value in
                 value.isEmpty || (request.contains(value) && !Policy.sensitive(value) &&
@@ -60,7 +61,7 @@ import WebKit
         place(address,18,337,362,29);place(open,384,335,148,32)
         frames.placeholderString="Optional trusted HTTPS frame origins"
         frames.setAccessibilityLabel("Frame origins")
-        place(frames,18,296,330,29);place(visual,357,296,183,29)
+        place(frames,18,296,239,29);place(visual,267,296,156,29);place(pick,425,296,114,29)
         place(goal,18,255,514,30)
         refreshProvider()
         place(info,20,199,510,50)
@@ -93,7 +94,7 @@ import WebKit
         generation=UUID();run?.cancel();run=nil
         pause.isEnabled=false;stop.isEnabled=false
         goal.isEnabled=true;address.isEnabled=true;open.isEnabled=true;start.isEnabled=true
-        visual.isEnabled=true;frames.isEnabled=true;search=nil;resultsURL=nil;draft.isEnabled=true;expected=nil;notes.removeAll();visited.removeAll();request="";provider=Provider()
+        pick.isEnabled=true;visual.isEnabled=true;frames.isEnabled=true;search=nil;resultsURL=nil;draft.isEnabled=true;expected=nil;notes.removeAll();visited.removeAll();request="";provider=Provider()
     }
     @objc private func loadSite(){
         do {
@@ -125,13 +126,13 @@ import WebKit
             guard !current.local,current.url?.scheme=="https" else {throw Problem("Choose a remote HTTPS provider in Settings.")}
             try current.validate()
             guard !session.phase.active, !command.isEmpty,command.count<=2000,!Policy.sensitive(command),
-                  browser.ready,let url=browser.view.url,try (visual.state == .on ? imageAllowed(url) : isHome(url) || allowed(url)) else {
+                  browser.ready,let url=browser.view.url,try (visual.state == .on || pick.state == .on ? imageAllowed(url) : isHome(url) || allowed(url)) else {
                 throw Problem("Enter a task and open the signed-in home page or a supported article.")
             }
             try browser.endSignIn()
             provider=current;request=command;expected=url;draft.isEnabled=false
             deadline = .now.advanced(by:.seconds(3600))
-            visual.isEnabled=false;frames.isEnabled=false;goal.isEnabled=false;address.isEnabled=false;open.isEnabled=false;start.isEnabled=false
+            pick.isEnabled=false;visual.isEnabled=false;frames.isEnabled=false;goal.isEnabled=false;address.isEnabled=false;open.isEnabled=false;start.isEnabled=false
             pause.isEnabled=true;stop.isEnabled=true
             execute()
         } catch {status.string=error.localizedDescription}
@@ -218,8 +219,150 @@ import WebKit
         }
         throw Problem("Document did not stabilize.")
     }
-    // Take one frozen WKWebView snapshot. Both passes are limited to the
-    // exact preview, even on dynamic dashboards or cross-origin embeds.
+    private struct Area:Decodable,Equatable {
+        let kind:String, source:String, box:[Double]
+    }
+    private struct Surface:Decodable {
+        let url:URL, regions:[Area]
+    }
+    private struct Pick:Codable {
+        let operation:String,summary:String
+        let label:String?,x:Int?,y:Int?
+    }
+    private func surface(_ url:URL,tap:[Int]=[]) async throws -> Area {
+        let raw=try await browser.view.callAsyncJavaScript("return "+resource("region.js")+"(tap.length ? tap : null)",
+            arguments:["tap":tap],in:nil,contentWorld:.defaultClient)
+        try check(url)
+        guard let obj=raw as? [String:Any],
+              let page=try? JSONDecoder().decode(Surface.self,from:JSONSerialization.data(withJSONObject:obj)),
+              page.url==url,let item=page.regions.first(where:{["canvas","iframe"].contains($0.kind)}),
+              item.box.count==4, item.box.allSatisfy({$0>=0 && $0<=1}) else {
+            throw Problem("Scroll a chart or trusted embedded page into view first.")
+        }
+        return item
+    }
+    private func crop(_ url:URL,_ item:Area) async throws -> VisualFrame {
+        try check(url)
+        let view=browser.view!, size=view.bounds.size, box=item.box
+        guard try await surface(url)==item else {throw Problem("The selected region moved.")}
+        let cfg=WKSnapshotConfiguration()
+        cfg.snapshotWidth=NSNumber(value:min(1350,Int(size.width)))
+        let snap=try await view.takeSnapshot(configuration:cfg)
+        try check(url)
+        guard view.bounds.size==size,let raw=snap.cgImage(forProposedRect:nil,context:nil,hints:nil) else {
+            throw Problem("Page resized.")
+        }
+        func rect(_ w:CGFloat,_ h:CGFloat)->CGRect {
+            let x=ceil(box[0]*w),y=ceil(box[1]*h)
+            return CGRect(x:x,y:y,width:floor(box[2]*w)-x,height:floor(box[3]*h)-y)
+        }
+        let r=rect(CGFloat(raw.width),CGFloat(raw.height))
+        guard r.width>=48,r.height>=32,let cg=raw.cropping(to:r),
+              let data=NSBitmapImageRep(cgImage:cg).representation(using:.jpeg,properties:[.compressionFactor:0.9]),
+              data.count<=4000000 else {throw Problem("Cannot read region.")}
+        return VisualFrame(jpeg:data,bounds:rect(size.width,size.height),scope:.window)
+    }
+    static func quoted(_ text:String,in task:String) -> Bool {
+        (2...64).contains(text.count) && !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+            !Policy.sensitive(text) && (task.contains("“"+text+"”") || task.contains("\""+text+"\"") || task.contains("「"+text+"」"))
+    }
+    private func select(_ url:URL) async throws {
+        let scope=browser.scope,item=try await surface(url)
+        var frame=try await crop(url,item)
+        let alert=NSAlert()
+        alert.messageText="Select options in this \(item.kind)?"
+        alert.informativeText="\(item.source) (declared). Share this region and subsequent views with \(provider.url?.host ?? "") for up to four clicks on quoted options or legends. Use only trusted controls."
+        let image=NSImageView(frame:NSRect(x:0,y:0,width:540,height:310))
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.image=NSImage(data:frame.jpeg)
+        alert.accessoryView=image
+        alert.addButton(withTitle:"Start selections")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else {throw Problem("Cancelled.")}
+        let unsafe=try resource("unsafe-pick.txt")
+        var attempted=[String](),changes=0
+        browser.lockNavigation=true
+        defer { browser.lockNavigation=false }
+        while true {
+            try check(url)
+            guard scope==browser.scope else {throw Problem("Page changed.")}
+            status.string="Checking visible choices…\n"+attempted.joined(separator:" → ")
+            func ask(_ candidate:Pick?) async throws -> Pick {
+                var input:[String:Any]=["goal":request,"attempted":attempted]
+                if let candidate {input["candidate"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(candidate))}
+                let data=try JSONSerialization.data(withJSONObject:input)
+                let query=try PlannerAPI.request(content:String(decoding:data,as:UTF8.self),image:frame,instructions:resource("pick.txt"),provider:provider)
+                let reply=try await PlannerAPI.send(query,responses:provider.responses)
+                try check(url)
+                return try JSONDecoder().decode(Pick.self,from:PlannerAPI.output(reply,responses:provider.responses))
+            }
+            let pick=try await ask(nil)
+            if pick.operation=="done", !attempted.isEmpty, scope==browser.scope,
+               !pick.summary.isEmpty,pick.summary.count<=600,!Policy.sensitive(pick.summary) {
+                status.string="done · "+attempted.joined(separator:" → ")+"\n"+pick.summary
+                reset();return
+            }
+            guard attempted.count<4,let name=pick.label,Self.quoted(name,in:request),!attempted.contains(name),
+                  pick.operation=="legend" || (pick.operation=="option" && item.kind=="iframe"),
+                  name.lowercased().range(of:unsafe,options:.regularExpression)==nil,
+                  let x=pick.x,let y=pick.y,(5...995).contains(x),(5...995).contains(y) else {
+                throw Problem("No safe, distinct option. Quote each requested label.")
+            }
+            let verify=try await ask(pick)
+            guard pick.operation==verify.operation, name==verify.label,
+                  let vx=verify.x,let vy=verify.y,(x-30...x+30).contains(vx),(y-30...y+30).contains(vy)
+                  else {throw Problem("Could not verify the target.")}
+            let fresh=try await crop(url,item)
+            guard fresh.bounds==frame.bounds,scope==browser.scope,
+                  let view=browser.view,let window=view.window,window.isVisible else {throw Problem("Control changed.")}
+            if fresh.jpeg != frame.jpeg {
+                guard changes<2 else {throw Problem("Region did not settle.")}
+                changes+=1;frame=fresh;continue
+            }
+            guard try await surface(url,tap:[x,y])==item,scope==browser.scope,
+                  view.window==window,window.isVisible else {throw Problem("Target moved or covered.")}
+            let r=frame.bounds
+            var p=CGPoint(x:r.minX+r.width*Double(x)/1000,y:r.minY+r.height*Double(y)/1000)
+            if !view.isFlipped {p.y=view.bounds.height-p.y}
+            let location=view.convert(p,to:nil)
+            attempted.append(name)
+            status.string="Selecting · "+name
+            for type in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+                guard let event=NSEvent.mouseEvent(with:type,location:location,modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                    context:nil,eventNumber:0,clickCount:1,pressure:1) else {throw Problem("Could not click.")}
+                window.sendEvent(event)
+            }
+            try await Task.sleep(for:.milliseconds(1700))
+            let after=try await crop(url,item)
+            guard after.bounds==frame.bounds,after.jpeg != frame.jpeg else {throw Problem("No verified visual change.")}
+            frame=after
+        }
+    }
+    private func locateDraft(_ answer:String,word:String) async throws {
+        func attr(_ el:AXUIElement,_ key:String)->CFTypeRef? {
+            var value:CFTypeRef?
+            AXUIElementCopyAttributeValue(el,key as CFString,&value)
+            return value
+        }
+        var range=(answer as NSString).range(of:word)
+        guard range.location != NSNotFound,let selection=AXValueCreate(.cfRange,&range) else {throw Problem("Missing word.")}
+        for _ in 0..<25 {
+            try await Task.sleep(for:.milliseconds(200))
+            guard let editor=NSWorkspace.shared.frontmostApplication,editor.bundleIdentifier=="com.apple.TextEdit" else {continue}
+            let app=AXUIElementCreateApplication(editor.processIdentifier)
+            guard let field=attr(app,kAXFocusedUIElementAttribute) else {continue}
+            let el=field as! AXUIElement
+            guard attr(el,kAXRoleAttribute) as? String==kAXTextAreaRole,
+                  (attr(el,kAXValueAttribute) as? String)?.trimmingCharacters(in:.newlines)==answer else {continue}
+            guard AXUIElementSetAttributeValue(el,kAXSelectedTextRangeAttribute as CFString,selection) == .success,
+                  attr(el,kAXSelectedTextAttribute) as? String==word else {break}
+            status.string+="\nVerified selection · "+word
+            return
+        }
+        throw Problem("Draft opened. Could not verify the TextEdit selection.")
+    }
+    // Both read-only passes use the exact preview, even on dynamic dashboards.
     private func inspect(_ url:URL) async throws {
         try check(url)
         let scope=browser.scope
@@ -268,6 +411,7 @@ import WebKit
         let ticket=generation
         run=Task {
             do {
+                if pick.state == .on,let url=expected {try await select(url);return}
                 if visual.state == .on,let url=expected {try await inspect(url);return}
                 let prompt=try resource("reader.txt")
                 if let home=expected,isHome(home){try await find(home)}
@@ -317,7 +461,21 @@ import WebKit
                     if ["done","blocked"].contains(choice.operation) {
                         status.string="\(choice.operation) · \(notes.count+1) · \(url.path)\n\(choice.summary)\n\n"+notes.joined(separator:"\n")
                         if choice.operation=="done",url==resultsURL {throw Problem("Search result not inspected.")}
-                        if choice.operation=="done",draft.state == .on { try openDraft(choice.summary) }
+                        if choice.operation=="done",draft.state == .on {
+                            let focus=search?.focus ?? ""
+                            if !focus.isEmpty {
+                                guard Access.granted, Self.quoted(focus,in:request),choice.summary.contains(focus),
+                                      focus.lowercased().range(of:deny,options:.regularExpression)==nil,
+                                      try allowed(url) else {throw Problem("Check the quoted word and Accessibility permission.")}
+                                let field=try await browser.view.callAsyncJavaScript("return "+resource("search.js")+"(word,article)",
+                                    arguments:["word":focus,"article":url.absoluteString],in:nil,contentWorld:.defaultClient)
+                                try check(url)
+                                guard let field=field as? String,["term","q","query"].contains(field) else {throw Problem("Could not verify the article search box.")}
+                                status.string+="\nFilled without submitting · "+focus
+                            }
+                            try openDraft(choice.summary)
+                            if !focus.isEmpty {try await locateDraft(choice.summary,word:focus)}
+                        }
                         status.scrollToBeginningOfDocument(nil)
                         reset();return
                     }

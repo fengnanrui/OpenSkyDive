@@ -155,6 +155,8 @@ namespace OpenSkyDive {
             agent.Shown+=async delegate {
                 try {
                     await Task.Run((Action)Live);
+                    Check(Reading.Quoted("Select \"Beginner\"","Beginner") && !Reading.Quoted("Select Beginner","Beginner") &&
+                        !Reading.Quoted("Select \"Send\"","Send"),"explicit non-consequential option");
                     Check(Agent.Echo("继续","稍后继续执行") && !Agent.Echo("改成","正在读取"),"echo tail filters a spoken resume");
                     string host="https://sample.org";
                     Check(Target.SearchWord("查找 Design-系统", "Design-系统") &&
@@ -168,6 +170,7 @@ namespace OpenSkyDive {
                         !Target.Article(host+"/docs/delete",host,"Next") &&
                         !Target.Article(host+"/docs/start?run=1",host,"Next") &&
                         !Target.Article(host+"/docs/start",host,"送出并确认"),"document route and origin check");
+                    Check(Agent.Echo("繼續。","现在继续，执行") && Agent.Transport("暫停 。",false)=="pause" && Agent.Transport("繼續 。",true)=="resume","punctuation and traditional speech controls");
                     Check(Agent.Transport("请停止！",false)=="stop" && Agent.Transport("Please pause.",false)=="pause","partial speech can stop or pause");
                     Check(Agent.Transport("继续",false)=="" && Agent.Transport("确认",true)=="" && Agent.Transport("resume",true)=="resume","only final speech can resume, never approve");
                     Reject(()=>Planner.Response("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"{\\\"operation\\\":\\\"done\\\",\\\"summary\\\":\\\"ok\\\"}\"}}]}",new List<Node>()),"reject truncated provider reply");

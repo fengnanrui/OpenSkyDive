@@ -110,6 +110,9 @@ public final class Checks extends Instrumentation implements Runner.Host {
             List<String> messages=new ArrayList<>();
             try(Conversation chat=new Conversation(official,messages::add,messages::add)){
                 byte[] loud=new byte[640];Arrays.fill(loud,(byte)32);
+                for(int i=0;i<6;i++){chat.input(loud);chat.input(new byte[640]);}
+                waitForIdleSync();
+                check(messages.isEmpty(),"isolated impacts do not interrupt speech");
                 for(int i=0;i<8;i++)chat.input(loud);
                 runOnMainSync(chat::reset);
                 for(int i=0;i<34;i++)chat.input(new byte[640]);
@@ -142,6 +145,9 @@ public final class Checks extends Instrumentation implements Runner.Host {
                 !Reading.article(route,denied,host,host+".other.org/guide/start","Next") &&
                 !Reading.article(route,denied,host,host+"/guide/delete","Next") &&
                 !Reading.article(route,denied,host,host+"/page/edit#x","Next"),"constrain article reads");
+            java.util.regex.Pattern unsafe=java.util.regex.Pattern.compile(Plan.read(getTargetContext().getAssets().open("unsafe-pick.txt")).trim(),java.util.regex.Pattern.CASE_INSENSITIVE);
+            check(Region.permitted("选中“蓝色分组”","蓝色分组",unsafe) && !Region.permitted("点击“Submit”","Submit",unsafe)
+                    && !Region.permitted("选中蓝色","蓝色",unsafe) && !Region.permitted("点击“确认”","确认",unsafe),"select explicit benign labels only");
             duplexTests();
             if(audioInput!=null){
                 turn.begin();turn.speak("正在规划",1500);

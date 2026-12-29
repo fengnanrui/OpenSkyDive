@@ -81,6 +81,7 @@ enum PublicWebTask {
     @Published private(set) var currentSite = ""
     @Published private(set) var blocked = ""
     private var loginSites = Set<String>()
+    var lockNavigation=false
     private var frameSites = Set<String>()
     private var targetFrame: Surface? { surfaces.first { $0.id == selection } }
     private var parentURL: URL?
@@ -275,7 +276,7 @@ enum PublicWebTask {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
-        let allowed = webView === view && allows(url,main:action.targetFrame?.isMainFrame != false) &&
+        let allowed = !lockNavigation && webView === view && allows(url,main:action.targetFrame?.isMainFrame != false) &&
             (!researching || (action.request.httpMethod == "GET" && action.navigationType == .other))
         if !allowed || action.targetFrame == nil { blocked = "Blocked navigation · " + (Self.site(url) ?? "unsupported address") }
         decisionHandler(allowed && action.targetFrame != nil && !action.shouldPerformDownload ? .allow : .cancel)

@@ -17,12 +17,18 @@ namespace OpenSkyDive {
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint kind);
         [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
         [DllImport("user32.dll")] static extern void mouse_event(uint flags,int x,int y,uint data,UIntPtr extra);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+        internal void Activate(){
+            if(GetForegroundWindow()!=hwnd && !SetForegroundWindow(hwnd))
+                System.Windows.Automation.AutomationElement.FromHandle(hwnd).SetFocus();
+        }
         readonly Rectangle rect;
+        readonly Rectangle? cropRect;
         readonly IntPtr hwnd;
         internal readonly string jpeg;
         internal static Node Surface(){return new Node{id=0,name="Window",role="Image",actions=new[]{"gesture"}};}
         internal Visual(IntPtr window,Rectangle? viewport=null) {
-            hwnd=window;
+            hwnd=window;cropRect=viewport;
             Bounds b;
             if(!GetWindowRect(hwnd,out b))throw new InvalidOperationException();
             rect=Rectangle.FromLTRB(b.x,b.y,b.r,b.b);
@@ -43,7 +49,7 @@ namespace OpenSkyDive {
                 }
             }
         }
-        Point Map(int x,int y){return new Point(rect.X+x*(rect.Width-1)/1000,rect.Y+y*(rect.Height-1)/1000);}
+        Point Map(int x,int y){var r=cropRect??rect;return new Point(r.X+x*(r.Width-1)/1000,r.Y+y*(r.Height-1)/1000);}
         internal bool Preview(int[] path,string share=null) {
             using(var bytes=new MemoryStream(Convert.FromBase64String(jpeg)))
             using(var img=Image.FromStream(bytes))
@@ -67,7 +73,8 @@ namespace OpenSkyDive {
             }
         }
         internal void Dispatch(int[] path,CancellationToken token) {
-            var fresh=new Visual(hwnd);
+            if(cropRect.HasValue && GetForegroundWindow()!=hwnd)throw new InvalidOperationException("Target not active");
+            var fresh=new Visual(hwnd,cropRect);
             if(fresh.rect!=rect || jpeg!=fresh.jpeg)throw new InvalidOperationException("Window image changed");
             bool down=false;
             var previous=Map(path[0],path[1]);
