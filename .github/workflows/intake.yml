@@ -19,6 +19,6 @@ jobs:
           git fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/${{ github.event.number }}/head"
           test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
           git archive FETCH_HEAD Ports/android Sources Tests Ports/shared | tar -x
-          javac -proc:none -d "$RUNNER_TEMP" Ports/android/java/VoiceTurn.java
+          javac -encoding UTF-8 --release 8 -proc:none -classpath "$ANDROID_HOME/platforms/android-36/android.jar" -d "$RUNNER_TEMP" Ports/android/java/*.java Ports/android/tests/java/*.java
           for f in Ports/shared/*.js; do node --check "$f"; done
           swiftc -frontend -parse Sources/*.swift
