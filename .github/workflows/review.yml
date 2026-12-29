@@ -11,6 +11,9 @@ on:
       reviewed_sha:
         description: Owner only, exact full head SHA after code review (optional)
         required: false
+      reviewed_base:
+        description: Expected main commit for local AI review
+        required: false
 permissions:
   contents: write
   pull-requests: write

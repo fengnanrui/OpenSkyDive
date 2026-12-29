@@ -98,7 +98,8 @@ def main():
         return
     owner = REPO.split('/')[0]
     authorized = (not run and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
-                  and event['sender']['login'] == owner and event['inputs'].get('reviewed_sha') == sha)
+                  and event['sender']['login'] == owner and event['inputs'].get('reviewed_sha') == sha
+                  and (not event['inputs'].get('reviewed_base') or event['inputs']['reviewed_base'] == base))
     reviews = api(path + '/reviews?per_page=100')
     checks = api('commits/' + sha + '/check-runs?per_page=100')
     statuses = api('commits/' + sha + '/status?per_page=100')
@@ -107,7 +108,7 @@ def main():
                  checks['total_count'] == len(checks['check_runs']) and
                  all(c['conclusion'] == 'success' for c in checks['check_runs']) and
                  (not statuses['total_count'] or statuses['state'] == 'success'))
-    reason = {'format': 'Only prose spacing changed.', 'review': 'Content changes require owner review.',
+    reason = {'format': 'Only prose spacing changed.', 'review': 'Awaiting local AI or owner review.',
               'manual': 'Manual handling required for this change.'}[result]
     print(result, sha, 'eligible' if can_merge else 'held')
     if not any(r['user']['login'] == 'github-actions[bot]' and r['commit_id'] == sha for r in reviews):

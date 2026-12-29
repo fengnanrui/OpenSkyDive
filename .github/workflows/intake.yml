@@ -10,3 +10,15 @@ jobs:
     timeout-minutes: 2
     steps:
       - run: echo 'Ready for repository-side review'
+      - name: Check syntax without running contributions
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          git init -q .
+          git fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/${{ github.event.number }}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          git archive FETCH_HEAD Ports/android Sources Tests Ports/shared | tar -x
+          javac -proc:none -d "$RUNNER_TEMP" Ports/android/java/VoiceTurn.java
+          for f in Ports/shared/*.js; do node --check "$f"; done
+          swiftc -frontend -parse Sources/*.swift
