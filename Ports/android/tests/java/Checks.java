@@ -102,6 +102,12 @@ public final class Checks extends Instrumentation implements Runner.Host {
             check("stop".equals(SpeechSession.command("请停止 。",true)) &&
                 "pause".equals(SpeechSession.command("Please pause !",true)) &&
                 SpeechSession.command("暂停 。然后读完",true).isEmpty(),"space before trailing speech punctuation");
+            check("resume".equals(SpeechSession.command("继续 。",true)) &&
+                SpeechSession.command("继续 。",false).isEmpty(),"resume requires final input despite punctuation");
+            VoiceTurn echo=new VoiceTurn();echo.begin();echo.speak("准备继续执行",100);
+            check(echo.hear("继续 。",true,110).isEmpty(),"ignore punctuated resume in active feedback");
+            echo.ended(120);
+            check(echo.hear("继续 。",true,130).isEmpty(),"ignore punctuated resume in feedback tail");
             VoiceTurn turn=new VoiceTurn();turn.begin();turn.speak("准备继续执行",100);
             check(turn.hear("继续",true,130).isEmpty(),"own voice cannot resume");
             turn.ended(160);turn.speak("已收到指令",170);
