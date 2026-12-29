@@ -121,7 +121,7 @@ public final class Access extends AccessibilityService implements Runner.Host {
             }
             runner=new Runner(this,config,this);
             if(config.talk){
-                speech=new SpeechSession(this,words->{
+                speech=new SpeechSession(this,config,words->{
                     if(runner==null || ended)return;
                     if(words.equals("stop"))close();
                     else if(words.startsWith("edit:") || words.equals("interrupt")){
@@ -142,7 +142,7 @@ public final class Access extends AccessibilityService implements Runner.Host {
             if(runner==null || ended)return;
             held=!held;pause.setText(held?"继续":"暂停");
             if(held){runner.pause();render("已暂停，继续将重新读取原窗口。",false,false);}
-            else runner.start();
+            else {if(speech!=null)speech.reset();runner.start();}
         });
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(
             Math.min(getResources().getDisplayMetrics().widthPixels-dp(this,20),dp(this,430)),

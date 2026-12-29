@@ -13,7 +13,7 @@ final class Plan {
     static final class Config {
         final String goal, endpoint, key, model;
         final boolean demo;
-        boolean extended,vision,talk;
+        boolean extended,vision,talk,conversation;
         Config(String request,String address,String secret,String name,boolean practice) throws Exception {
             goal=request.trim(); demo=practice;
             endpoint=address.trim(); key=demo ? "" : secret.trim(); model=name.trim();
@@ -152,21 +152,24 @@ final class Plan {
         if(request!=null) new Thread(request::disconnect).start();
     }
     String ask(Config c,String body) throws Exception {
-        HttpsURLConnection conn=(HttpsURLConnection)new URL(c.endpoint).openConnection();
+        return response(post(c,c.endpoint,"application/json",body.getBytes(StandardCharsets.UTF_8),Plan::read));
+    }
+    interface Decode<T>{T read(InputStream in)throws IOException;}
+    <T> T post(Config c,String url,String type,byte[] bytes,Decode<T> decode)throws Exception{
+        HttpsURLConnection conn=(HttpsURLConnection)new URL(url).openConnection();
         active=conn;
         try {
             if(stopped) throw new InterruptedException();
             conn.setConnectTimeout(15000);conn.setReadTimeout(75000);conn.setUseCaches(false);
             conn.setInstanceFollowRedirects(false);conn.setRequestMethod("POST");conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type","application/json");
+            conn.setRequestProperty("Content-Type",type);
             conn.setRequestProperty("Authorization","Bearer "+c.key);
-            byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=conn.getOutputStream()){if(stopped) throw new InterruptedException();out.write(bytes);}
             int status=conn.getResponseCode();
             if(status!=200)throw new Exception("模型接口返回 HTTP "+status+
                 (status==401 || status==403?"，请检查访问密钥与模型权限。":status==429?"，请核对额度或稍后再试。":"，请检查地址和模型。"));
-            return response(read(conn.getInputStream()));
+            try(InputStream in=conn.getInputStream()){return decode.read(in);}
         } finally {active=null;conn.disconnect();}
     }
 }

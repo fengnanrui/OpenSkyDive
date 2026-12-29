@@ -14,6 +14,7 @@ final class SpeechSession implements RecognitionListener {
     private final Consumer<String> listener,status;
     private SpeechRecognizer mic;
     private OfflineTalk offline;
+    private Conversation chat;
     private TextToSpeech output;
     private int retries;
     private boolean ready;
@@ -27,11 +28,16 @@ final class SpeechSession implements RecognitionListener {
         turn.ended(SystemClock.elapsedRealtime());
         if(output!=null)output.stop();
     }
-    SpeechSession(Context c,Consumer<String> commands,Consumer<String> status){
+    SpeechSession(Context c,Plan.Config config,Consumer<String> commands,Consumer<String> status){
         context=c;listener=commands;this.status=status;
+        if(config.conversation)chat=new Conversation(config,commands,status);
     }
     void start(){
         try{
+            if(chat!=null){
+                chat.start(()->ui.post(()->{if(chat!=null)unavailable();}));
+                return;
+            }
             if(OfflineTalk.file(context).isFile()){
                 try{
                     offline=new OfflineTalk(new java.io.FileInputStream(OfflineTalk.file(context)),
@@ -67,6 +73,7 @@ final class SpeechSession implements RecognitionListener {
     }
     private void unavailable(){close();status.accept("本机对讲不可用，请用浮条控制。");}
     void say(String words){
+        if(chat!=null){chat.say(words);return;}
         if(offline!=null){
             try{offline.say(words);}catch(RuntimeException error){unavailable();}
             return;
@@ -98,13 +105,16 @@ final class SpeechSession implements RecognitionListener {
         if(code!=SpeechRecognizer.ERROR_NO_MATCH && code!=SpeechRecognizer.ERROR_SPEECH_TIMEOUT && ++retries>2){unavailable();return;}
         ui.postDelayed(this::listen,650);
     }
+    void reset(){if(chat!=null)chat.reset();}
     void stopListening(){
         ui.removeCallbacksAndMessages(null);
+        if(chat!=null)chat.stopListening();
         if(offline!=null){offline.close();offline=null;}
         if(mic!=null){SpeechRecognizer r=mic;mic=null;r.cancel();r.destroy();}
     }
     void close(){
         stopListening();ready=false;
+        if(chat!=null){chat.close();chat=null;}
         if(output!=null){output.stop();output.shutdown();output=null;}
     }
     public void onReadyForSpeech(Bundle b){} public void onBeginningOfSpeech(){}

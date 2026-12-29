@@ -24,7 +24,7 @@ final class Reading {
     private final WebView web;
     private final EditText address;
     private final TextView status;
-    private final Button open,run,pause,stop,visual;
+    private final Button open,run,pause,stop,visual,image;
     private Region region;
     private final String regionScript;
     private final CheckBox draft;
@@ -65,7 +65,7 @@ final class Reading {
         web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         WebSettings settings=web.getSettings();
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
-        settings.setJavaScriptEnabled(true);settings.setGeolocationEnabled(false);
+        settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setGeolocationEnabled(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
@@ -98,6 +98,7 @@ final class Reading {
         panel.addView(scroll,-1,dp(ctx,116));
         LinearLayout buttons=row(ctx);
         run=button(ctx,"共享并阅读",true);pause=button(ctx,"暂停",false);stop=button(ctx,"关闭",false);
+        image=button(ctx,"读图",false);part(buttons,image,0);
         visual=button(ctx,"局部",false);part(buttons,visual,0);
         part(buttons,run,1);part(buttons,pause,0);part(buttons,stop,0);add(panel,buttons,6);
         pause.setEnabled(false);
@@ -112,7 +113,7 @@ final class Reading {
             origin="https://"+u.getEncodedAuthority();
             web.loadUrl(page);
         });
-        visual.setOnClickListener(v->{
+        View.OnClickListener readImage=v->{
             String current=web.getUrl();
             if(closed || expected!=null || region!=null || !sameSite(current) || web.getProgress()!=100 ||
                 restricted.matcher(Uri.parse(current).getPath()).find() || Plan.sensitive(current)){
@@ -120,8 +121,15 @@ final class Reading {
             }
             address.setEnabled(false);open.setEnabled(false);run.setEnabled(false);visual.setEnabled(false);
             draft.setEnabled(false);stop.setText("停止");status.setText("正在核对局部内容…");
-            region=new Region(dialog.getWindow(),web,config,regionScript,this::finish);region.start();
-        });
+            image.setEnabled(false);
+            boolean transfer=draft.isChecked();
+            region=new Region(dialog.getWindow(),web,config,regionScript,result->{
+                finish(result);
+                if(transfer && result.startsWith("done · "))handoff(result.substring(7));
+            });
+            if(v==image)region.inspect();else region.start();
+        };
+        visual.setOnClickListener(readImage);image.setOnClickListener(readImage);
         run.setOnClickListener(v->begin());
         pause.setOnClickListener(v->hold());
         stop.setOnClickListener(v->{if(expected!=null || region!=null)finish("已停止");else close();});
@@ -142,10 +150,10 @@ final class Reading {
         if((!allowed(current,"") && !(origin+"/").equals(current)) || web.getProgress()!=100){status.setText("请先打开加载完成的站点首页或文章。");return;}
         expected=current;deadline=SystemClock.elapsedRealtime()+3600000;
         open.setEnabled(false);run.setEnabled(false);pause.setEnabled(true);stop.setText("停止");
-        address.setEnabled(false);draft.setEnabled(false);visual.setEnabled(false);
+        address.setEnabled(false);draft.setEnabled(false);visual.setEnabled(false);image.setEnabled(false);
         web.setKeepScreenOn(true);
         if(config.talk){
-            speech=new SpeechSession(context,signal->{
+            speech=new SpeechSession(context,config,signal->{
                 if(expected==null)return;
                 if(signal.equals("stop"))finish("已停止");
                 else if(signal.equals(held?"resume":"pause"))hold();
@@ -153,7 +161,7 @@ final class Reading {
                     if(!held)hold();
                     if(signal.startsWith("edit:"))try{
                         Plan.Config correction=new Plan.Config(signal.substring(5),config.endpoint,config.key,config.model,false);
-                        correction.talk=true;config=correction;
+                        correction.talk=true;correction.conversation=config.conversation;config=correction;
                         status.setText("已暂停 · "+config.goal+"\n说继续后从当前页接着阅读，保留已读笔记。");
                     }catch(Exception e){status.setText("修改无效，阅读仍暂停。");}
                 }
@@ -172,12 +180,13 @@ final class Reading {
         invalidate();held=!held;
         pause.setText(held?"继续":"暂停");
         if(held){status.setText("已暂停 · "+notes.size()+" 页");if(speech!=null)speech.say("已暂停");}
-        else observe(generation,0,null);
+        else {if(speech!=null)speech.reset();observe(generation,0,null);}
     }
     void close(){
         if(closed)return;
         closed=true;finish("");
         dialog.dismiss();web.stopLoading();web.destroy();config=null;
+        WebStorage.getInstance().deleteAllData();
         CookieManager.getInstance().removeAllCookies(null);
     }
     private void finish(String message){
@@ -188,7 +197,7 @@ final class Reading {
         notes.clear();visited.clear();query=results=null;changes=0;include="";draft.setEnabled(true);
         web.setKeepScreenOn(false);
         status.setText(message);((ScrollView)status.getParent()).scrollTo(0,0);
-        visual.setEnabled(true);address.setEnabled(true);open.setEnabled(true);pause.setEnabled(false);pause.setText("暂停");
+        image.setEnabled(true);visual.setEnabled(true);address.setEnabled(true);open.setEnabled(true);pause.setEnabled(false);pause.setText("暂停");
         stop.setText("关闭");run.setEnabled(true);
     }
     private boolean current(int ticket){

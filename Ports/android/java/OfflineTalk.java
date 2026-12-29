@@ -1,8 +1,7 @@
 package app.openskydive.agent;
 
 import android.content.Context;
-import android.media.*;
-import android.media.audiofx.AcousticEchoCanceler;
+import static app.openskydive.agent.VoiceAudio.*;
 import java.io.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -13,17 +12,13 @@ import java.util.zip.*;
 final class OfflineTalk implements AutoCloseable {
     static final String FILE="talk-v1.zip";
     private static final String[] NAMES={"pause","resume","stop","working","paused","review"};
-    private static final int RATE=16000, FRAME=320;
     private final Map<String,byte[]> clips=new HashMap<>();
     private final Map<String,List<float[]>> samples=new HashMap<>();
     private final List<float[]> utterance=new ArrayList<>();
     private final Consumer<String> command;
     private int quietFrames,active;
     private volatile boolean closed;
-    private AudioRecord recorder;
-    private AcousticEchoCanceler aec;
-    private AudioTrack track;
-    private String playback="";
+    private final VoiceAudio audio=new VoiceAudio();
 
     static File file(Context c){return new File(c.getNoBackupFilesDir(),FILE);}
     static void install(Context c,InputStream in)throws IOException{
@@ -116,65 +111,20 @@ final class OfflineTalk implements AutoCloseable {
         if(f!=null){
             quietFrames=0;
             if(utterance.size()<168)utterance.add(f);
-            if(++active==4)duck();
+            if(++active==4)audio.duck();
         }else if(++quietFrames>=11 && active>0){
             String hit=active>=7 && active<168?recognize():"";
             active=0;utterance.clear();
             if(!closed && !hit.isEmpty()){silence();command.accept(hit);}
-            else restore();
+            else audio.restore();
         }
     }
-    synchronized boolean playing(){
-        return track!=null && track.getPlayState()==AudioTrack.PLAYSTATE_PLAYING &&
-            track.getPlaybackHeadPosition()<clips.get(playback).length/2;
+    boolean playing(){return audio.playing();}
+    void silence(){audio.silence();}
+    void say(String message){
+        String cue=message.contains("暂停")?"paused":message.contains("核对")?"review":"working";
+        audio.play(clips.get(cue),RATE);
     }
-    private synchronized void duck(){if(playing())track.setVolume(.13f);}
-    private synchronized void restore(){if(playing())track.setVolume(1f);}
-    synchronized void silence(){
-        if(track!=null){track.stop();track.release();track=null;}
-    }
-    synchronized void say(String message){
-        if(closed)return;
-        silence();
-        playback=message.contains("暂停")?"paused":message.contains("核对")?"review":"working";
-        byte[] pcm=clips.get(playback);
-        track=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setBufferSizeInBytes(pcm.length).setTransferMode(AudioTrack.MODE_STATIC).build();
-        if(track.write(pcm,0,pcm.length)!=pcm.length){silence();throw new IllegalStateException();}
-        track.play();
-    }
-    synchronized void start(Runnable unavailable){
-        int size=AudioRecord.getMinBufferSize(RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
-        recorder=new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,RATE,
-            AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(size,FRAME*16));
-        if(AcousticEchoCanceler.isAvailable()){
-            aec=AcousticEchoCanceler.create(recorder.getAudioSessionId());
-            if(aec!=null)aec.setEnabled(true);
-        }
-        recorder.startRecording();
-        if(recorder.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IllegalStateException();
-        final AudioRecord input=recorder;
-        new Thread(()->{
-            byte[] buf=new byte[2*FRAME];
-            try{
-                int pos=0;
-                while(!closed){
-                    int n=input.read(buf,pos,buf.length-pos,AudioRecord.READ_BLOCKING);
-                    if(n<=0)break;
-                    if((pos+=n)==buf.length){input(buf);pos=0;}
-                }
-            }finally{if(!closed)unavailable.run();}
-        },"OfflineTalk").start();
-    }
-    @Override public synchronized void close(){
-        closed=true;silence();
-        if(aec!=null){aec.release();aec=null;}
-        if(recorder!=null){
-            if(recorder.getRecordingState()==AudioRecord.RECORDSTATE_RECORDING)recorder.stop();
-            recorder.release();recorder=null;
-        }
-    }
+    void start(Runnable unavailable){audio.start(this::input,unavailable);}
+    @Override public void close(){closed=true;audio.close();}
 }

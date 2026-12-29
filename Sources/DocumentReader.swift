@@ -5,7 +5,8 @@ import WebKit
 @MainActor final class DocumentReader:NSObject, NSWindowDelegate {
     private let session:Session
     private let browser=WebDesk()
-    private let address=NSTextField(), goal=NSTextField()
+    private let address=NSTextField(), goal=NSTextField(), frames=NSTextField()
+    private let visual=NSButton(checkboxWithTitle:"Read visible image",target:nil,action:nil)
     private let status=NSTextView()
     private var displayedEndpoint=""
     private let info=NSTextField(wrappingLabelWithString:"")
@@ -42,7 +43,7 @@ import WebKit
     }
     func show() {
         if let panel {refreshProvider();panel.makeKeyAndOrderFront(nil);return}
-        let panel=NSWindow(contentRect:NSRect(x:80,y:80,width:550,height:345),
+        let panel=NSWindow(contentRect:NSRect(x:80,y:80,width:550,height:386),
                            styleMask:[.titled,.closable],backing:.buffered,defer:false)
         self.panel=panel
         panel.delegate=self
@@ -56,7 +57,10 @@ import WebKit
         address.setAccessibilityLabel("Website")
         goal.placeholderString="What should I find across these documents?"
         goal.setAccessibilityLabel("Reading request")
-        place(address,18,296,362,29);place(open,384,294,148,32)
+        place(address,18,337,362,29);place(open,384,335,148,32)
+        frames.placeholderString="Optional trusted HTTPS frame origins"
+        frames.setAccessibilityLabel("Frame origins")
+        place(frames,18,296,330,29);place(visual,357,296,183,29)
         place(goal,18,255,514,30)
         refreshProvider()
         place(info,20,199,510,50)
@@ -89,13 +93,13 @@ import WebKit
         generation=UUID();run?.cancel();run=nil
         pause.isEnabled=false;stop.isEnabled=false
         goal.isEnabled=true;address.isEnabled=true;open.isEnabled=true;start.isEnabled=true
-        search=nil;resultsURL=nil;draft.isEnabled=true;expected=nil;notes.removeAll();visited.removeAll();request="";provider=Provider()
+        visual.isEnabled=true;frames.isEnabled=true;search=nil;resultsURL=nil;draft.isEnabled=true;expected=nil;notes.removeAll();visited.removeAll();request="";provider=Provider()
     }
     @objc private func loadSite(){
         do {
             let url=address.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
             guard !url.isEmpty else {throw Problem("Enter an HTTPS address.")}
-            try browser.open(url,privateStart:true)
+            try browser.open(url,frames:frames.stringValue,privateStart:true)
             status.string="Sign in privately. Use the home page to search, or open a document, then choose Share & read."
         } catch {status.string=error.localizedDescription}
     }
@@ -121,13 +125,13 @@ import WebKit
             guard !current.local,current.url?.scheme=="https" else {throw Problem("Choose a remote HTTPS provider in Settings.")}
             try current.validate()
             guard !session.phase.active, !command.isEmpty,command.count<=2000,!Policy.sensitive(command),
-                  browser.ready,let url=browser.view.url,try (isHome(url) || allowed(url)) else {
+                  browser.ready,let url=browser.view.url,try (visual.state == .on ? imageAllowed(url) : isHome(url) || allowed(url)) else {
                 throw Problem("Enter a task and open the signed-in home page or a supported article.")
             }
             try browser.endSignIn()
             provider=current;request=command;expected=url;draft.isEnabled=false
             deadline = .now.advanced(by:.seconds(3600))
-            goal.isEnabled=false;address.isEnabled=false;open.isEnabled=false;start.isEnabled=false
+            visual.isEnabled=false;frames.isEnabled=false;goal.isEnabled=false;address.isEnabled=false;open.isEnabled=false;start.isEnabled=false
             pause.isEnabled=true;stop.isEnabled=true
             execute()
         } catch {status.string=error.localizedDescription}
@@ -135,6 +139,10 @@ import WebKit
     private func resource(_ file:String) throws -> String {
         guard let url=Bundle.main.url(forResource:file,withExtension:nil) else {throw Problem("Missing reader resource.")}
         return try String(contentsOf:url,encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    private func imageAllowed(_ url:URL)throws -> Bool {
+        try url.scheme=="https" && !Policy.sensitive(url.absoluteString) &&
+            url.path.lowercased().range(of:resource("restricted.txt"),options:.regularExpression)==nil
     }
     private func allowed(_ url:URL) throws -> Bool {
         let raw=url.absoluteString
@@ -210,11 +218,57 @@ import WebKit
         }
         throw Problem("Document did not stabilize.")
     }
+    // Take one frozen WKWebView snapshot. Both passes are limited to the
+    // exact preview, even on dynamic dashboards or cross-origin embeds.
+    private func inspect(_ url:URL) async throws {
+        try check(url)
+        let scope=browser.scope
+        let script="document.readyState === 'complete' && !document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]')"
+        guard try await browser.view.callAsyncJavaScript("return "+script,arguments:[:],in:nil,contentWorld:.defaultClient) as? Bool == true else {
+            throw Problem("Finish signing in and move away from sensitive forms.")
+        }
+        let cfg=WKSnapshotConfiguration()
+        cfg.snapshotWidth=NSNumber(value:min(1250,Int(browser.view.bounds.width)))
+        let snap=try await browser.view.takeSnapshot(configuration:cfg)
+        try check(url)
+        guard scope==browser.scope,let cg=snap.cgImage(forProposedRect:nil,context:nil,hints:nil),
+              let data=NSBitmapImageRep(cgImage:cg).representation(using:.jpeg,properties:[.compressionFactor:0.86]),
+              data.count<=4000000 else {throw Problem("Cannot verify this view.")}
+        let frame=VisualFrame(jpeg:data,bounds:browser.view.bounds,scope:.window)
+        let alert=NSAlert()
+        alert.messageText="Share this page image with \(provider.url?.host ?? "")?"
+        alert.informativeText="Two read-only passes on this image. Check for private data and embedded pages."
+        let image=NSImageView(frame:NSRect(x:0,y:0,width:540,height:320))
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.image=NSImage(data:data)
+        alert.accessoryView=image
+        alert.addButton(withTitle:"Share image")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else {throw Problem("Cancelled.")}
+        var evidence=""
+        for phase in 1...2 {
+            try check(url)
+            guard scope==browser.scope else {throw Problem("Page changed.")}
+            status.string=phase==1 ? "Reading the shared image…" : "Checking the evidence…"
+            let input=try JSONSerialization.data(withJSONObject:["phase":phase,"goal":request,"observations":evidence])
+            let query=try PlannerAPI.request(content:String(decoding:input,as:UTF8.self),image:frame,instructions:resource("inspect.txt"),provider:provider)
+            let reply=try await PlannerAPI.send(query,responses:provider.responses)
+            try check(url)
+            let choice=try JSONDecoder().decode(Decision.self,from:PlannerAPI.output(reply,responses:provider.responses))
+            guard scope==browser.scope,choice.operation=="done",!choice.summary.isEmpty,choice.summary.count<=2000,
+                  !Policy.sensitive(choice.summary.replacingOccurrences(of:"\n",with:" ")) else {throw Problem("No verified answer from this image.")}
+            evidence=choice.summary
+        }
+        status.string="done · snapshot\n"+evidence
+        if draft.state == .on {try openDraft(evidence)}
+        reset()
+    }
     private func execute(){
         pause.title="Pause"
         let ticket=generation
         run=Task {
             do {
+                if visual.state == .on,let url=expected {try await inspect(url);return}
                 let prompt=try resource("reader.txt")
                 if let home=expected,isHome(home){try await find(home)}
                 var changes=0

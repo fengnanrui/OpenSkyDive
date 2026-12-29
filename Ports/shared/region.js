@@ -4,7 +4,10 @@
   if (document.readyState !== 'complete' || document.querySelector(
       'input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]')) return null
   const viewport = window.visualViewport
-  if (!viewport || viewport.scale > 1.01 || viewport.offsetTop || viewport.offsetLeft) return null
+  // Only pointer mapping needs an unscaled viewport. A full read-only
+  // PixelCopy preview never uses page coordinates.
+  if (!viewport || viewport.scale > 1.01 || viewport.offsetTop || viewport.offsetLeft)
+    return {url:location.href,regions:[]}
   const regions = []
   for (const el of document.querySelectorAll('canvas,iframe,[role=application],svg[role=img]')) {
     if (regions.length === 24) break

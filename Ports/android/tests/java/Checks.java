@@ -102,8 +102,23 @@ public final class Checks extends Instrumentation implements Runner.Host {
             check("stop".equals(SpeechSession.command("请停止 。",true)) &&
                 "pause".equals(SpeechSession.command("Please pause !",true)) &&
                 SpeechSession.command("暂停 。然后读完",true).isEmpty(),"space before trailing speech punctuation");
-            check("resume".equals(SpeechSession.command("继续 。",true)) &&
+            check("resume".equals(SpeechSession.command("繼續。",true)) && "resume".equals(SpeechSession.command("继续 。",true)) &&
                 SpeechSession.command("继续 。",false).isEmpty(),"resume requires final input despite punctuation");
+            Plan.Config other=new Plan.Config("test","https://example.org/v1/chat/completions","sample","sample",false);
+            reject(()->new Conversation(other,v->{},v->{}),"never send custom provider keys to voice API");
+            Plan.Config official=new Plan.Config("test","https://api.openai.com/v1/chat/completions","sample","sample",false);
+            List<String> messages=new ArrayList<>();
+            try(Conversation chat=new Conversation(official,messages::add,messages::add)){
+                byte[] loud=new byte[640];Arrays.fill(loud,(byte)32);
+                for(int i=0;i<8;i++)chat.input(loud);
+                runOnMainSync(chat::reset);
+                for(int i=0;i<34;i++)chat.input(new byte[640]);
+                runOnMainSync(chat::stopListening);
+                for(int i=0;i<8;i++)chat.input(loud);
+                waitForIdleSync();
+                check(Collections.frequency(messages,"interrupt")==1 && messages.stream().noneMatch(v->v.contains("转写")),
+                    "resume drops unfinished speech and closed input cannot interrupt");
+            }
             VoiceTurn echo=new VoiceTurn();echo.begin();echo.speak("准备继续执行",100);
             check(echo.hear("继续 。",true,110).isEmpty(),"ignore punctuated resume in active feedback");
             echo.ended(120);

@@ -21,26 +21,30 @@ namespace OpenSkyDive {
         readonly IntPtr hwnd;
         internal readonly string jpeg;
         internal static Node Surface(){return new Node{id=0,name="Window",role="Image",actions=new[]{"gesture"}};}
-        internal Visual(IntPtr window) {
+        internal Visual(IntPtr window,Rectangle? viewport=null) {
             hwnd=window;
             Bounds b;
             if(!GetWindowRect(hwnd,out b))throw new InvalidOperationException();
             rect=Rectangle.FromLTRB(b.x,b.y,b.r,b.b);
             if(rect.Width<20 || rect.Height<20 || (long)rect.Width*rect.Height>24000000)throw new InvalidOperationException();
-            double scale=Math.Min(1,1152.0/Math.Max(rect.Width,rect.Height));
+            var area=viewport??rect;
+            if(!rect.Contains(area) || area.Width<20 || area.Height<20)throw new InvalidOperationException();
+            area.Offset(-rect.X,-rect.Y);
+            double scale=Math.Min(1,1152.0/Math.Max(area.Width,area.Height));
             using(var raw=new Bitmap(rect.Width,rect.Height,PixelFormat.Format24bppRgb))
             using(var g=Graphics.FromImage(raw)){
                 var dc=g.GetHdc();
                 try {if(!PrintWindow(hwnd,dc,2))throw new InvalidOperationException();}
                 finally{g.ReleaseHdc(dc);}
-                using(var small=new Bitmap(raw,(int)(rect.Width*scale),(int)(rect.Height*scale)))
+                using(var crop=raw.Clone(area,raw.PixelFormat))
+                using(var small=new Bitmap(crop,(int)(area.Width*scale),(int)(area.Height*scale)))
                 using(var stream=new MemoryStream()){
                     small.Save(stream,ImageFormat.Jpeg);jpeg=Convert.ToBase64String(stream.ToArray());
                 }
             }
         }
         Point Map(int x,int y){return new Point(rect.X+x*(rect.Width-1)/1000,rect.Y+y*(rect.Height-1)/1000);}
-        internal void Preview(int[] path) {
+        internal bool Preview(int[] path,string share=null) {
             using(var bytes=new MemoryStream(Convert.FromBase64String(jpeg)))
             using(var img=Image.FromStream(bytes))
             using(var view=new Form {Text="OpenSkyDive · 本次窗口图像",ClientSize=new Size(760,500),StartPosition=FormStartPosition.CenterParent})
@@ -54,7 +58,12 @@ namespace OpenSkyDive {
                         graphics.DrawLine(pen,pt,next);pt=next;
                     }
                 }
-                view.Controls.Add(pic);view.ShowDialog();
+                view.Controls.Add(pic);
+                if(share!=null){
+                    var button=new Button {Text=share,Dock=DockStyle.Bottom,Height=42,DialogResult=DialogResult.OK};
+                    view.Controls.Add(button);
+                }
+                return view.ShowDialog()==DialogResult.OK;
             }
         }
         internal void Dispatch(int[] path,CancellationToken token) {

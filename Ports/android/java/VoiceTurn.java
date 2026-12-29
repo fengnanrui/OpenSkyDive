@@ -16,7 +16,7 @@ final class VoiceTurn {
     }
     void ended(long now){if(playing)echoUntil=now+800;playing=false;}
     private static String normalize(String text){
-        return text.toLowerCase(Locale.ROOT).trim().replaceAll("[。.!！,，?？]+$","").trim()
+        return text.toLowerCase(Locale.ROOT).replace("繼續","继续").replace("暫停","暂停").replace("執行","执行").trim().replaceAll("[。.!！,，?？]+$","").trim()
             .replaceFirst("^(请|麻烦|please\\s+)\\s*","").replaceAll("\\s+"," ");
     }
     static String command(String text,boolean complete){
@@ -26,12 +26,16 @@ final class VoiceTurn {
         if(complete && phrase.matches("resume|continue|继续|继续执行"))return "resume";
         return "";
     }
+    boolean feedback(String words,long now){
+        String phrase=normalize(words);
+        return ((playing || now<echoUntil) && cue.contains(phrase)) ||
+                (now<previousUntil && previous.contains(phrase));
+    }
     String hear(String words,boolean complete,long now){
         String signal=command(words,complete),phrase=normalize(words);
         if(signal.equals("stop"))return signal;
         if(consumed || phrase.isEmpty())return "";
-        if(!signal.equals("pause") && (((playing || now<echoUntil) && cue.contains(phrase)) ||
-                (now<previousUntil && previous.contains(phrase))))return "";
+        if(!signal.equals("pause") && feedback(words,now))return "";
         if(signal.isEmpty() && phrase.matches("^(改成|改为|change to\\b).*")){
             if(!complete){editing=true;return "interrupt";}
             String edit=words.trim().replaceFirst("(?i)^(?:请|麻烦|please\\s+)?\\s*(?:改成|改为|change to\\b)\\s*","").trim();

@@ -23,9 +23,10 @@ public final class Main extends Activity {
     private Runner runner;
     private Reading reader;
     private boolean held;
-    private CheckBox extended,vision,talk;
+    private CheckBox extended,vision,talk,conversation;
     private String restoredAddress;
     private SpeechRecognizer voice;
+    private Conversation dialogue;
     static int dp(Context ctx,int value){return Math.round(ctx.getResources().getDisplayMetrics().density*value);}
     static GradientDrawable rounded(Context c,int color,int r) {
         GradientDrawable bg=new GradientDrawable();bg.setColor(color);bg.setCornerRadius(dp(c,r));return bg;
@@ -100,10 +101,10 @@ public final class Main extends Activity {
                 Plan.Config cfg=new Plan.Config(goal.getText().toString(),endpoint.getText().toString(),
                     key.getText().toString(),model.getText().toString(),false);
                 if(!cfg.cloud()){state.setText("请先配置阅读模型。");options.setVisibility(View.VISIBLE);return;}
-                cfg.talk=talk.isChecked() && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
+                setSpeech(cfg);
                 if(reader!=null)reader.close();
                 reader=new Reading(this,cfg);reader.show();
-            }catch(Exception e){state.setText("请先填写任务并检查模型配置。");}
+            }catch(Exception e){state.setText(e.getClass()==Exception.class?e.getMessage():"请先填写任务并检查模型配置。");}
         });
         Button setup=button(this,"模型与权限",false);add(column,setup,26);
         options=column();add(column,options,8);options.setVisibility(View.GONE);
@@ -141,6 +142,16 @@ public final class Main extends Activity {
         vision=option("窗口读图与手势 · 每张图像发送前预览");
         vision.setEnabled(Build.VERSION.SDK_INT>=34);
         talk=option("对讲 · 暂停、继续、停止或说「改成…」");
+        conversation=option("自由对话 · OpenAI 转写、对话和 AI 语音");
+        add(options,text(this,"仅本次选择。任务中持续收音，语音片段、任务、对话和播报内容发往 OpenAI，按量收费。说话即暂停，可追问或修改，说「继续」恢复。",14),5);
+        conversation.setOnCheckedChangeListener((v,on)->{
+            endVoice();
+            if(on){
+                talk.setChecked(false);
+                if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},8);
+            }
+        });
         Button voicePack=button(this,"导入离线对讲包",false);
         Button clearPack=button(this,"移除语音包",false);
         LinearLayout voices=row(this);part(voices,voicePack,1);part(voices,clearPack,0);add(options,voices,6);
@@ -155,6 +166,7 @@ public final class Main extends Activity {
             state.setText(OfflineTalk.file(this).exists()?"移除失败":"已移除本地对讲包。");
         });
         talk.setOnCheckedChangeListener((v,enabled)->{
+            if(enabled)conversation.setChecked(false);
             if(enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},8);
         });
@@ -198,7 +210,7 @@ public final class Main extends Activity {
                 }
                 config.extended=extended.isChecked();
                 config.vision=vision.isChecked() && config.cloud();
-                config.talk=talk.isChecked() && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
+                setSpeech(config);
                 Access.instance.arm(config);state.setText("切换到目标应用，再在浮条确认本次范围。");return;
             }
             demo.setVisibility(View.VISIBLE);options.setVisibility(View.GONE);
@@ -230,12 +242,36 @@ public final class Main extends Activity {
         endVoice();
     }
     private void endVoice(){
+        if(dialogue!=null){dialogue.close();dialogue=null;goal.setEnabled(true);}
         SpeechRecognizer old=voice;voice=null;
         if(old!=null){old.cancel();old.destroy();}
         mic.setText("语音");
     }
     private void listen() {
-        if(voice!=null){endVoice();state.setText("已停止听写");return;}
+        if(voice!=null || dialogue!=null){endVoice();state.setText("已结束语音");return;}
+        if(conversation.isChecked()){
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},7);return;
+            }
+            try{
+                String task=goal.getText().toString().trim();
+                Plan.Config c=new Plan.Config(task.isEmpty()?"No active task. Treat a new request as a task revision.":task,
+                    endpoint.getText().toString(),key.getText().toString(),model.getText().toString(),false);
+                setSpeech(c);
+                dialogue=new Conversation(c,signal->{
+                    if(signal.equals("stop")){endVoice();state.setText("已结束语音");}
+                    else if(signal.startsWith("edit:"))goal.setText(signal.substring(5));
+                    else if(signal.equals("resume") && goal.length()>0)begin(false);
+                    else if(signal.equals("pause"))state.setText("已暂停，可继续对话。");
+                },state::setText);
+                mic.setText("停止");goal.setEnabled(false);
+                state.setText("OpenAI 自由对话 · 可以提问、说任务或修改，说「继续」后选择应用。");
+                dialogue.start(()->runOnUiThread(()->{
+                    if(dialogue!=null){endVoice();state.setText("录音已中断");}
+                }));
+            }catch(Exception e){endVoice();state.setText("请检查 OpenAI 配置和录音权限。");}
+            return;
+        }
         if(!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)){
             state.setText("这台设备没有本机识别服务，请使用文字输入。");return;
         }
@@ -266,9 +302,15 @@ public final class Main extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
-        if(code==8){if(results.length==0 || results[0]!=PackageManager.PERMISSION_GRANTED)talk.setChecked(false);return;}
+        if(code==8){if(results.length==0 || results[0]!=PackageManager.PERMISSION_GRANTED){talk.setChecked(false);conversation.setChecked(false);}return;}
         if(code==7 && results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) listen();
         else state.setText("麦克风未授权，仍可打字。");
+    }
+    private void setSpeech(Plan.Config cfg)throws Exception{
+        cfg.conversation=conversation.isChecked();
+        if(cfg.conversation && !Conversation.supported(cfg))
+            throw new Exception("自由对话仅可使用 OpenAI 官方地址和密钥。");
+        cfg.talk=(talk.isChecked() || cfg.conversation) && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
     }
     private void refreshTalk(){
         boolean imported=OfflineTalk.file(this).isFile();

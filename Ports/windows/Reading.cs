@@ -28,6 +28,30 @@ namespace OpenSkyDive {
                 url.StartsWith(origin+"/",StringComparison.Ordinal) && !Planner.Private(url) &&
                 !Planner.Private(name) && !Restricted.IsMatch(url.Substring(origin.Length)) && !Restricted.IsMatch(name);
         }
+        internal string View(CancellationToken token,out System.Drawing.Rectangle area){
+            Validate();
+            var root=AutomationElement.FromHandle(content);
+            var docs=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document))
+                .Cast<AutomationElement>().Where(d=>!d.Current.IsOffscreen).ToList();
+            // Nested documents are pixels only. More than one top document
+            // (for example a split tab) has no unambiguous sharing scope.
+            var top=docs.Where(d=>{
+                var parent=TreeWalker.ControlViewWalker.GetParent(d);
+                while(parent!=null && !Automation.Compare(parent,root)){
+                    if(parent.Current.ControlType==ControlType.Document)return false;
+                    parent=TreeWalker.ControlViewWalker.GetParent(parent);
+                }
+                return parent!=null;
+            }).Single();
+            token.ThrowIfCancellationRequested();
+            var address=CheckSite(top);
+            var box=top.Current.BoundingRectangle;
+            if(box.IsEmpty || Restricted.IsMatch(new Uri(address).AbsolutePath) || Planner.Private(address) ||
+               top.Current.IsPassword || top.FindFirst(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.IsPasswordProperty,true))!=null)throw new InvalidDataException();
+            area=System.Drawing.Rectangle.FromLTRB((int)Math.Ceiling(box.Left),(int)Math.Ceiling(box.Top),(int)box.Right,(int)box.Bottom);
+            return address;
+        }
         internal bool Home(CancellationToken token){
             Validate();
             var url=CheckSite(Document(AutomationElement.FromHandle(content),token));
@@ -136,6 +160,32 @@ namespace OpenSkyDive {
         readonly List<string> notes=new List<string>();
         readonly HashSet<string> visited=new HashSet<string>();
         string expected,query,include="";
+        internal async Task<string> Inspect(Target target,Uri url,string key,string model,string goal,Action<string> progress,CancellationToken token){
+            Answer=null;
+            System.Drawing.Rectangle area=System.Drawing.Rectangle.Empty;
+            string address=await Task.Run(()=>target.View(token,out area),token);
+            var frame=await Task.Run(()=>new Visual(target.handle,area),token);
+            token.ThrowIfCancellationRequested();
+            if(!frame.Preview(null,"分享这张网页图给 "+url.Host))return "已取消图像分享。";
+            string evidence="";
+            for(int phase=1;phase<=2;phase++){
+                token.ThrowIfCancellationRequested();
+                if(address!=await Task.Run(()=>target.View(token,out area),token))throw new InvalidDataException();
+                progress(phase==1?"读取图表与嵌入内容…":"核对画面与数据…");
+                string text=new JavaScriptSerializer().Serialize(new {phase,goal,observations=evidence});
+                object[] body={new {type="text",text},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+frame.jpeg}}};
+                string raw=await Task.Run(()=>Planner.Ask(url,key,Planner.Messages(model,Planner.Resource("inspect"),body,url),token),token);
+                token.ThrowIfCancellationRequested();
+                progress("已获取读图结果，核对网页来源…");
+                var step=Planner.Decode(raw,new List<Node>());
+                if(step.op!="done" || Planner.Private(step.summary.Replace("\n"," ").Replace("\r"," ")))throw new InvalidDataException();
+                evidence=step.summary;
+            }
+            token.ThrowIfCancellationRequested();
+            if(address!=await Task.Run(()=>target.View(token,out area),token))throw new InvalidDataException();
+            Answer=evidence;
+            return "done · snapshot"+Environment.NewLine+evidence;
+        }
         internal async Task<string> Run(Target target,Uri url,string key,string model,string goal,Action<string> progress,CancellationToken token) {
             var json=new JavaScriptSerializer();
             if(expected==null && await Task.Run(()=>target.Home(token),token)){

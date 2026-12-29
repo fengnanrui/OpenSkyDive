@@ -92,7 +92,8 @@ namespace OpenSkyDive {
             documents.SetBounds(391,181,119,28);
             draft.SetBounds(217,220,292,30);options.Controls.Add(draft);
             options.Controls.Add(documents);
-            documents.CheckedChanged+=(s,e)=>{draft.Enabled=documents.Checked;if(documents.Checked)vision.Checked=false;vision.Enabled=!documents.Checked;Mode();};
+            documents.CheckedChanged+=(s,e)=>{draft.Enabled=documents.Checked;Mode();};
+            vision.CheckedChanged+=(s,e)=>Mode();
             save.SetBounds(0,220,108,32);forget.SetBounds(119,220,86,32);
             options.Controls.AddRange(new Control[]{extended,vision,talk,save,forget});
             save.Click+=(s,e)=>{
@@ -147,6 +148,10 @@ namespace OpenSkyDive {
             bool cloud=targets.SelectedIndex>0 && key.TextLength>0;
             run.Text=cloud?"共享所选窗口控件并执行":"本机执行";
             if(documents.Checked){
+                if(vision.Checked){
+                    run.Text="预览网页图";
+                    status.Text="仅分析预览的单张网页图，包含可见的嵌入内容。请避开私人信息。";return;
+                }
                 run.Text="共享文档并阅读";
                 try{status.Text="首页将填写并搜索指令中的关键词。分享标题、路径、正文摘录与笔记至 "+Planner.Endpoint(endpoint.Text.Trim()).Authority+"。自动打开同站文档链接，最多 48 页。";}
                 catch{status.Text="请检查模型地址。";}
@@ -398,7 +403,7 @@ namespace OpenSkyDive {
                     if(!resume)reading=new Reading();
                     source.CancelAfter(TimeSpan.FromSeconds(Math.Max(1,(deadline-DateTime.UtcNow).TotalSeconds)));
                     status.Text="正在检查文档…";
-                    var report=await reading.Run(previous,url,key.Text,model.Text,task,v=>{
+                    var report=vision.Checked ? await reading.Inspect(previous,url,key.Text,model.Text,task,v=>status.Text=v,token) : await reading.Run(previous,url,key.Text,model.Text,task,v=>{
                         status.Text=v;
                         if(v.StartsWith("阅读中"))Say(v.Split('·')[0]+v.Split('·')[1]+" 页");
                     },token);
