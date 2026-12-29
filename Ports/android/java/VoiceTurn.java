@@ -16,7 +16,7 @@ final class VoiceTurn {
     }
     void ended(long now){if(playing)echoUntil=now+800;playing=false;}
     private static String normalize(String text){
-        return text.toLowerCase(Locale.ROOT).trim().replaceAll("[。.!！,，?？]+$","")
+        return text.toLowerCase(Locale.ROOT).trim().replaceAll("[。.!！,，?？]+$","").trim()
             .replaceFirst("^(请|麻烦|please\\s+)\\s*","").replaceAll("\\s+"," ");
     }
     static String command(String text,boolean complete){

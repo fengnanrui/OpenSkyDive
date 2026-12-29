@@ -99,6 +99,9 @@ public final class Checks extends Instrumentation implements Runner.Host {
             check(Screen.setupDigit("com.android.deskclock:id/timer_setup_digit_4","4","android.widget.Button") &&
                 !Screen.setupDigit("com.android.deskclock:id/timer_setup_digit_4","5","android.widget.Button") &&
                 !Screen.setupDigit("com.android.deskclock:id/timer_setup_delete","4","android.widget.Button"),"timer draft excludes ambiguous and delete keys");
+            check("stop".equals(SpeechSession.command("请停止 。",true)) &&
+                "pause".equals(SpeechSession.command("Please pause !",true)) &&
+                SpeechSession.command("暂停 。然后读完",true).isEmpty(),"space before trailing speech punctuation");
             VoiceTurn turn=new VoiceTurn();turn.begin();turn.speak("准备继续执行",100);
             check(turn.hear("继续",true,130).isEmpty(),"own voice cannot resume");
             turn.ended(160);turn.speak("已收到指令",170);
