@@ -160,6 +160,7 @@ namespace OpenSkyDive {
                     Check(Target.SearchWord("查找 Design-系统", "Design-系统") &&
                         !Target.SearchWord("查找 Design-系统", "Other") &&
                         !Target.SearchWord("查找 Design/系统", "Design/系统") &&
+                        Target.SearchWord(new string('a',64), new string('a',64)) &&
                         !Target.SearchWord(new string('a',65), new string('a',65)), "literal multilingual search and length limit");
                     Check(Target.Article(host+"/docs/start",host,"Next page") &&
                         !Target.Article(host+".other.org/docs/start",host,"Next") &&
