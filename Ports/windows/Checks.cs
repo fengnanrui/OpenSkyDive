@@ -157,6 +157,10 @@ namespace OpenSkyDive {
                     await Task.Run((Action)Live);
                     Check(Agent.Echo("继续","稍后继续执行") && !Agent.Echo("改成","正在读取"),"echo tail filters a spoken resume");
                     string host="https://sample.org";
+                    Check(Target.SearchWord("查找 Design-系统", "Design-系统") &&
+                        !Target.SearchWord("查找 Design-系统", "Other") &&
+                        !Target.SearchWord("查找 Design/系统", "Design/系统") &&
+                        !Target.SearchWord(new string('a',65), new string('a',65)), "literal multilingual search and length limit");
                     Check(Target.Article(host+"/docs/start",host,"Next page") &&
                         !Target.Article(host+".other.org/docs/start",host,"Next") &&
                         !Target.Article(host+"/docs/delete",host,"Next") &&
