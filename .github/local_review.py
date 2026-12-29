@@ -45,6 +45,27 @@ def proposal(base, head, count, get=text):
     return body, eligible
 
 
+def context(base, patch):
+    # Only trusted public base objects. Do not read the contributor's checkout
+    # or local working-tree files (including ignored configuration).
+    names = sorted(set(re.findall(r'\b([A-Za-z_]\w{4,48})\(', '\n'.join(
+        l for l in patch.splitlines() if l.startswith('+') and not l.startswith('+++')))) - {'Check', 'check'})
+    if not names or not re.fullmatch('[0-9a-f]{40}', base):
+        return ''
+    if subprocess.run(['git','cat-file','-e',base+'^{commit}'],stderr=subprocess.DEVNULL).returncode:
+        subprocess.run(['git','fetch','--no-tags','https://github.com/'+REPO+'.git',base],check=True)
+    result = subprocess.run(['git','grep','--no-textconv','-n','-C','8','-E',
+        r'^[[:space:]]*((public|private|internal|static|final|protected|override|async|func|function|class|mutating) +)*([A-Za-z_<>?]+ +)?('+'|'.join(names[:8])+r')\(',base,'--',
+        'Sources/*.swift','Ports/windows/*.cs','Ports/android/java/*.java','Ports/shared/*.js'],
+        stdout=subprocess.PIPE)
+    if result.returncode not in (0,1):
+        raise ValueError('Cannot verify context')
+    snippets = result.stdout.decode().replace(base+':','').replace(base+'-','')[:11500]
+    if SECRET.search(snippets):
+        raise ValueError('Withholding context')
+    return '\nRead-only base code for reference:\n'+snippets
+
+
 def verdict(raw):
     result = json.loads(raw)
     if (set(result) != {'clean', 'low_risk', 'review'} or
@@ -87,7 +108,7 @@ def review(number):
     if pr['draft'] or pr['state'] != 'open' or pr['base']['ref'] != 'main':
         return
     sha, base = pr['head']['sha'], pr['base']['sha']
-    marker = 'OpenSkyDive AI · ' + base + ' · '
+    marker = 'OpenSkyDive AI v2 · ' + base + ' · '
     reviews = api(path+'/reviews?per_page=100')
     if len(reviews) == 100 or any(r['commit_id'] == sha and r['user']['login'] == REPO.split('/')[0]
                                  and r['body'].startswith(marker) for r in reviews):
@@ -99,7 +120,7 @@ def review(number):
     if not any(c['name']=='notify' and c['app']['slug']=='github-actions' and c['conclusion']=='success' for c in checks):
         return
     patch, eligible = proposal_data
-    clean, summary = evaluate(patch)
+    clean, summary = evaluate(patch + context(base, patch))
     latest = api(path)
     if latest['head']['sha'] != sha or latest['base']['sha'] != base or latest['state'] != 'open' or latest['draft']:
         return
@@ -115,6 +136,6 @@ def review(number):
 
 
 if __name__ == '__main__':
-    os.environ['GH_TOKEN'] = subprocess.check_output(['gh','auth','token','--hostname','github'], text=True).strip()
+    os.environ['GH_TOKEN'] = subprocess.check_output(['gh','auth','token','--hostname','github.com'], text=True).strip()
     for item in api('pulls?state=open&base=main&per_page=100'):
         review(item['number'])
